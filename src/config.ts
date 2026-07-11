@@ -1,0 +1,61 @@
+import { DEFAULT_MEDIA_DIR } from "./constants.js";
+import type { StorageAdapter } from "./core/storage/types.js";
+
+export interface Config {
+  apiKey: string;
+  mediaDir: string;
+  costConfirmThresholdUsd: number;
+  inrRate: number | null;
+  retryMaxAttempts: number;
+}
+
+export interface BrandKit {
+  reference_folder?: string;
+  style_prefix?: string;
+  default_aspect_ratio?: string;
+  default_model?: string;
+  default_resolution?: string;
+}
+
+export function loadConfig(env: Record<string, string | undefined>): Config {
+  const apiKey = env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error("GEMINI_API_KEY environment variable is required. Get a key at https://aistudio.google.com/apikey");
+  }
+  const num = (v: string | undefined, fallback: number): number => {
+    const n = v === undefined ? NaN : Number(v);
+    return Number.isFinite(n) ? n : fallback;
+  };
+  return {
+    apiKey,
+    mediaDir: env.MEDIA_OUTPUT_DIR ?? env.IMAGE_OUTPUT_DIR ?? DEFAULT_MEDIA_DIR,
+    costConfirmThresholdUsd: num(env.COST_CONFIRM_THRESHOLD_USD, 1.0),
+    inrRate: env.COST_DISPLAY_INR_RATE ? num(env.COST_DISPLAY_INR_RATE, 0) || null : null,
+    retryMaxAttempts: num(env.RETRY_MAX_ATTEMPTS, 3),
+  };
+}
+
+/** brands.json lives at the media-dir root (user-authored); absent file → no kits. */
+export async function loadBrandKits(storage: StorageAdapter): Promise<Record<string, BrandKit>> {
+  return (await storage.readRootJson<Record<string, BrandKit>>("brands.json")) ?? {};
+}
+
+export interface Brandable {
+  prompt: string;
+  aspect_ratio?: string;
+  model?: string;
+  resolution?: string;
+  reference_folder?: string;
+}
+
+export function applyBrand<T extends Brandable>(params: T, kit: BrandKit | undefined): T {
+  if (!kit) return params;
+  return {
+    ...params,
+    prompt: kit.style_prefix ? `${kit.style_prefix} ${params.prompt}` : params.prompt,
+    aspect_ratio: params.aspect_ratio ?? kit.default_aspect_ratio,
+    model: params.model ?? kit.default_model,
+    resolution: params.resolution ?? kit.default_resolution,
+    reference_folder: params.reference_folder ?? kit.reference_folder,
+  };
+}

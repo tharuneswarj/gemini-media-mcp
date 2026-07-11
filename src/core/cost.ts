@@ -1,7 +1,5 @@
 import { PRICING, OMNI_ASSUMED_SECONDS, type ImageResolution, type VideoResolution } from "../constants.js";
-
-// TEMPORARY until Task 4 (config.ts) exists — then switch to: import type { Config } from "../config.js";
-type Config = { costConfirmThresholdUsd: number; inrRate: number | null };
+import type { Config } from "../config.js";
 
 export type CostInput =
   | { kind: "image"; model: string; resolution: ImageResolution | undefined; count?: number; batch?: boolean }
