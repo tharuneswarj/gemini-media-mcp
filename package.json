@@ -12,7 +12,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "smoke": "tsx scripts/smoke.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc -p tsconfig.check.json",
+    "clean": "rimraf dist"
   },
   "license": "MIT",
   "author": "Tharun Eswar",
