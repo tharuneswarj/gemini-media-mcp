@@ -31,6 +31,22 @@ describe("classifyGeminiError", () => {
   it("handles non-Error throws", () => {
     expect(classifyGeminiError("string boom").kind).toBe("unknown");
   });
+  it("classifies transient server errors as overloaded (retryable)", () => {
+    expect(classifyGeminiError(new Error("got status: 500 Internal Server Error")).kind).toBe("overloaded");
+    expect(classifyGeminiError(new Error('ApiError: {"error":{"code":500,"status":"INTERNAL"}}')).kind).toBe("overloaded");
+    expect(classifyGeminiError(new Error("504 DEADLINE_EXCEEDED")).kind).toBe("overloaded");
+  });
+  it("classifies DNS and timeout failures as network (retryable)", () => {
+    expect(classifyGeminiError(new Error("getaddrinfo ENOTFOUND generativelanguage.googleapis.com")).kind).toBe("network");
+    expect(classifyGeminiError(new Error("Request timed out after 30000ms")).kind).toBe("network");
+  });
+  it("does not misroute rate-limit 'blocked' phrasing to safety", () => {
+    expect(classifyGeminiError(new Error("429: requests are being blocked due to rate limiting")).kind).toBe("quota");
+    expect(classifyGeminiError(new Error("blocked by upstream proxy, ECONNRESET")).kind).toBe("network");
+  });
+  it("classifies recitation blocks as safety", () => {
+    expect(classifyGeminiError(new Error("Response blocked due to RECITATION")).kind).toBe("safety");
+  });
 });
 
 describe("isRetryable", () => {

@@ -15,6 +15,11 @@ export function isRetryable(kind: ErrorKind): boolean {
 // Ordering note: `expired_session` runs FIRST — "Interaction … not found" must
 // not fall through to the `invalid_model` 404 branch. `safety` runs before
 // `quota`/`overloaded` because safety block messages sometimes carry HTTP codes too.
+// The `safety` "blocked" heuristic is deliberately narrow: a bare "blocked" also
+// appears in rate-limit and proxy messages ("blocked due to rate limiting",
+// "blocked by upstream proxy"), which must stay retryable — so "blocked" only
+// counts as safety when paired with "content" or "filter"; explicit markers
+// (SAFETY, PROHIBITED*, RECITATION) match on their own.
 export function classifyGeminiError(err: unknown): ClassifiedError {
   const message = err instanceof Error ? err.message : String(err);
   const m = message.toLowerCase();
@@ -22,19 +27,22 @@ export function classifyGeminiError(err: unknown): ClassifiedError {
   if (m.includes("interaction") && (m.includes("not found") || m.includes("expired"))) {
     return { kind: "expired_session", message, guidance: "The refinement session expired upstream. Re-run with image_path to start a fresh session from the last output." };
   }
-  if (m.includes("safety") || m.includes("prohibited_content") || m.includes("blocked")) {
+  if (
+    m.includes("safety") || m.includes("prohibited") || m.includes("recitation") ||
+    (m.includes("blocked") && (m.includes("content") || m.includes("filter")))
+  ) {
     return { kind: "safety", message, guidance: "The prompt or an input image was filtered. Rephrase — avoid real-person likenesses and unsafe content." };
   }
-  if (m.includes("429") || m.includes("resource_exhausted") || m.includes("quota")) {
+  if (m.includes("429") || m.includes("resource_exhausted") || m.includes("quota") || m.includes("rate limit")) {
     return { kind: "quota", message, guidance: "Rate/quota limit hit. Background jobs auto-retry. Check limits at https://aistudio.google.com/rate-limit" };
   }
-  if (m.includes("503") || m.includes("unavailable") || m.includes("overloaded")) {
+  if (m.includes("503") || m.includes("unavailable") || m.includes("overloaded") || m.includes("500") || m.includes("internal") || m.includes("504") || m.includes("deadline")) {
     return { kind: "overloaded", message, guidance: "Gemini is overloaded. Background jobs auto-retry with backoff; check gemini_status for recovery." };
   }
   if ((m.includes("404") || m.includes("not_found") || m.includes("not found")) && m.includes("model")) {
     return { kind: "invalid_model", message, guidance: "Model ID not recognized — preview IDs drift. Run gemini_list_models and check https://ai.google.dev/gemini-api/docs/models" };
   }
-  if (m.includes("fetch failed") || m.includes("econn") || m.includes("etimedout") || m.includes("socket")) {
+  if (m.includes("fetch failed") || m.includes("econn") || m.includes("etimedout") || m.includes("socket") || m.includes("enotfound") || m.includes("eai_again") || m.includes("timed out") || m.includes("timeout")) {
     return { kind: "network", message, guidance: "Network failure reaching the API. Retried automatically in background jobs." };
   }
   return { kind: "unknown", message, guidance: "Unexpected error. Check the message; if it mentions the model, verify IDs with gemini_list_models." };
