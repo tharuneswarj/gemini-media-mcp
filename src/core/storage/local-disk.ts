@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import type { MediaKind, MediaListing, SavedMedia, Sidecar } from "../../types.js";
 import type { SaveMediaInput, StorageAdapter } from "./types.js";
@@ -21,7 +22,7 @@ const KIND_FROM_EXT: Record<string, MediaKind> = {
 };
 
 function timestamp(): string {
-  return new Date().toISOString().replace(/[:.]/g, "-").replace("T", "_").slice(0, 19);
+  return new Date().toISOString().replace(/[:.]/g, "-").replace("T", "_").slice(0, 23);
 }
 
 export class LocalDiskStorage implements StorageAdapter {
@@ -36,14 +37,27 @@ export class LocalDiskStorage implements StorageAdapter {
     this.ensure(dir);
     const ext = EXT_FROM_MIME[input.mimeType] ?? "bin";
     const suffix = input.index !== undefined ? `_opt${input.index + 1}` : "";
-    const filename = `${input.prefix}_${timestamp()}${suffix}.${ext}`;
-    const filePath = path.join(dir, filename);
-    fs.writeFileSync(filePath, input.bytes);
+    const base = `${input.prefix}_${timestamp()}${suffix}`;
+    // Collision loop: two jobs with the same prefix in the same millisecond must never overwrite.
+    // "wx" makes create-if-absent atomic — no exists/write race under concurrent saves.
+    let filename = `${base}.${ext}`;
+    let filePath = path.join(dir, filename);
+    for (let v = 2; ; v++) {
+      try {
+        await fsp.writeFile(filePath, input.bytes, { flag: "wx" });
+        break;
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+        filename = `${base}_v${v}.${ext}`;
+        filePath = path.join(dir, filename);
+      }
+    }
     return { filePath, filename, mimeType: input.mimeType, url: null };
   }
 
   private sidecarPath(mediaFilePath: string): string {
-    return mediaFilePath.replace(/\.[^.]+$/, ".json");
+    const ext = path.extname(mediaFilePath);
+    return ext ? mediaFilePath.slice(0, -ext.length) + ".json" : `${mediaFilePath}.json`;
   }
 
   async writeSidecar(mediaFilePath: string, sidecar: Sidecar): Promise<void> {
@@ -56,17 +70,22 @@ export class LocalDiskStorage implements StorageAdapter {
     try {
       return JSON.parse(fs.readFileSync(p, "utf8")) as Sidecar;
     } catch {
+      console.error(`[storage] corrupt JSON ignored: ${p}`);
       return null;
     }
   }
 
   async readFileAsBase64(filePath: string): Promise<{ base64Data: string; mimeType: string } | null> {
-    if (!fs.existsSync(filePath)) return null;
     const ext = path.extname(filePath).toLowerCase().slice(1);
-    return {
-      base64Data: fs.readFileSync(filePath).toString("base64"),
-      mimeType: MIME_FROM_EXT[ext] ?? "application/octet-stream",
-    };
+    try {
+      const bytes = await fsp.readFile(filePath);
+      return {
+        base64Data: bytes.toString("base64"),
+        mimeType: MIME_FROM_EXT[ext] ?? "application/octet-stream",
+      };
+    } catch {
+      return null;
+    }
   }
 
   private statePath(name: string): string {
@@ -79,6 +98,7 @@ export class LocalDiskStorage implements StorageAdapter {
     try {
       return JSON.parse(fs.readFileSync(p, "utf8")) as T;
     } catch {
+      console.error(`[storage] corrupt JSON ignored: ${p}`);
       return null;
     }
   }
@@ -97,20 +117,25 @@ export class LocalDiskStorage implements StorageAdapter {
     try {
       return JSON.parse(fs.readFileSync(p, "utf8")) as T;
     } catch {
+      console.error(`[storage] corrupt JSON ignored: ${p}`);
       return null;
     }
   }
 
   async loadReferenceImages(folderPath: string, maxImages: number): Promise<Array<{ base64Data: string; mimeType: string; filename: string }>> {
     if (!fs.existsSync(folderPath)) return [];
-    const files = fs.readdirSync(folderPath)
-      .filter((f) => KIND_FROM_EXT[path.extname(f).toLowerCase().slice(1)] === "image")
-      .map((f) => {
+    const cap = Math.max(0, Math.floor(maxImages));
+    const names = (await fsp.readdir(folderPath))
+      .filter((f) => KIND_FROM_EXT[path.extname(f).toLowerCase().slice(1)] === "image");
+    const stated = await Promise.all(
+      names.map(async (f) => {
         const filePath = path.join(folderPath, f);
-        return { f, filePath, modified: fs.statSync(filePath).mtimeMs };
+        return { f, filePath, modified: (await fsp.stat(filePath)).mtimeMs };
       })
+    );
+    const files = stated
       .sort((a, b) => b.modified - a.modified)
-      .slice(0, maxImages);
+      .slice(0, cap);
     const out: Array<{ base64Data: string; mimeType: string; filename: string }> = [];
     for (const { f, filePath } of files) {
       const read = await this.readFileAsBase64(filePath);

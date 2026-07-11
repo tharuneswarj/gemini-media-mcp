@@ -19,7 +19,7 @@ describe("LocalDiskStorage", () => {
   it("saves media into kind subfolders with prefixed timestamped names", async () => {
     const saved = await storage.saveMedia({ bytes: png, mimeType: "image/png", kind: "image", prefix: "logo" });
     expect(saved.filePath).toContain(path.join(dir, "images"));
-    expect(saved.filename).toMatch(/^logo_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(_opt\d+)?\.png$/);
+    expect(saved.filename).toMatch(/^logo_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-\d{3}(_opt\d+)?\.png$/);
     expect(fs.existsSync(saved.filePath)).toBe(true);
     expect(saved.url).toBeNull();
   });
@@ -32,6 +32,15 @@ describe("LocalDiskStorage", () => {
     const saved = await storage.saveMedia({ bytes: png, mimeType: "image/png", kind: "image", prefix: "v", index: 2 });
     expect(saved.filename).toContain("_opt3"); // index is 0-based
   });
+  it("never overwrites on rapid same-prefix saves (collision-safe)", async () => {
+    const paths: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      const saved = await storage.saveMedia({ bytes: png, mimeType: "image/png", kind: "image", prefix: "burst" });
+      paths.push(saved.filePath);
+    }
+    expect(new Set(paths).size).toBe(5);
+    for (const p of paths) expect(fs.existsSync(p)).toBe(true);
+  });
   it("writes and reads sidecars next to the media file", async () => {
     const saved = await storage.saveMedia({ bytes: png, mimeType: "image/png", kind: "image", prefix: "sc" });
     const sidecar = { prompt: "a red fox", model: "m", params: { aspect_ratio: "1:1" }, estimated_cost: 0.05, created: new Date().toISOString() };
@@ -39,6 +48,16 @@ describe("LocalDiskStorage", () => {
     const read = await storage.readSidecar(saved.filePath);
     expect(read?.prompt).toBe("a red fox");
     expect(fs.existsSync(saved.filePath.replace(/\.png$/, ".json"))).toBe(true);
+  });
+  it("sidecars for extension-less paths go to <path>.json without clobbering the media file", async () => {
+    const bare = path.join(dir, "noext");
+    fs.writeFileSync(bare, png);
+    const sidecar = { prompt: "bare path", model: "m", params: {}, estimated_cost: 0, created: new Date().toISOString() };
+    await storage.writeSidecar(bare, sidecar);
+    expect(fs.existsSync(`${bare}.json`)).toBe(true);
+    expect(fs.readFileSync(bare)).toEqual(png); // media file untouched
+    const read = await storage.readSidecar(bare);
+    expect(read?.prompt).toBe("bare path");
   });
   it("round-trips state files atomically", async () => {
     await storage.writeStateAtomic("jobs.json", { a: 1 });
