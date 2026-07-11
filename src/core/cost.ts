@@ -13,6 +13,9 @@ function maxTierValue(tiers: Record<string, number>): number {
   return Math.max(...Object.values(tiers).filter((v): v is number => typeof v === "number"));
 }
 
+/** Clamp multipliers to non-negative — a negative count/duration must never produce a negative estimate. */
+const pos = (x: number | undefined, fallback: number): number => Math.max(0, x ?? fallback);
+
 /** Estimated USD cost. Unknown models estimate to 0 — we never block what we can't price. */
 export function estimateCost(input: CostInput): number {
   switch (input.kind) {
@@ -21,21 +24,22 @@ export function estimateCost(input: CostInput): number {
       if (!tiers) return 0;
       const unit = tiers[input.resolution ?? "1K"] ?? maxTierValue(tiers);
       const mult = input.batch ? PRICING.batchMultiplier : 1;
-      return unit * (input.count ?? 1) * mult;
+      return unit * pos(input.count, 1) * mult;
     }
     case "video": {
       const tiers = PRICING.videoPerSecond[input.model];
       if (!tiers) return 0;
       const perSec = tiers[input.resolution ?? "720p"] ?? maxTierValue(tiers);
-      return perSec * (input.durationSeconds ?? OMNI_ASSUMED_SECONDS);
+      return perSec * pos(input.durationSeconds, OMNI_ASSUMED_SECONDS);
     }
     case "music":
       return PRICING.music[input.model] ?? 0;
     case "tts": {
       // Heuristic: ~15 chars/sec speech, ~25 audio tokens/sec, chars/4 text tokens.
-      const seconds = input.textChars / 15;
+      const chars = Math.max(0, input.textChars);
+      const seconds = chars / 15;
       const audioTok = seconds * 25;
-      const textTok = input.textChars / 4;
+      const textTok = chars / 4;
       return (audioTok / 1e6) * PRICING.tts.audioOutPerMTok + (textTok / 1e6) * PRICING.tts.textInPerMTok;
     }
   }
@@ -62,7 +66,8 @@ export function fitCountToBudget(
   maxBudgetUsd: number
 ): { count: number; message?: string } {
   if (unitCostUsd <= 0) return { count: requestedCount };
-  const affordable = Math.floor(maxBudgetUsd / unitCostUsd);
+  // Epsilon guards float division: 0.3 / 0.1 === 2.9999999999999996 would otherwise floor to 2.
+  const affordable = Math.floor(maxBudgetUsd / unitCostUsd + 1e-9);
   if (affordable >= requestedCount) return { count: requestedCount };
   return {
     count: affordable,

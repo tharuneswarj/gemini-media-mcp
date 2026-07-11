@@ -26,6 +26,10 @@ describe("estimateCost", () => {
     expect(tts).toBeGreaterThan(0);
     expect(tts).toBeLessThan(0.2);
   });
+  it("clamps negative inputs to zero cost rather than negative", () => {
+    expect(estimateCost({ kind: "image", model: "gemini-3.1-flash-image", resolution: "1K", count: -5 })).toBe(0);
+    expect(estimateCost({ kind: "tts", textChars: -100 })).toBe(0);
+  });
 });
 
 describe("checkBudget", () => {
@@ -41,6 +45,9 @@ describe("checkBudget", () => {
   it("passes expensive calls with confirm_cost", () => {
     expect(checkBudget(4.8, true, config)).toEqual({ ok: true });
   });
+  it("allows exactly-at-threshold calls without confirm", () => {
+    expect(checkBudget(1.0, false, { costConfirmThresholdUsd: 1.0, inrRate: null } as never)).toEqual({ ok: true });
+  });
 });
 
 describe("fitCountToBudget", () => {
@@ -54,6 +61,13 @@ describe("fitCountToBudget", () => {
   });
   it("returns 0 when even one does not fit", () => {
     expect(fitCountToBudget(4.8, 2, 1.0).count).toBe(0);
+  });
+  it("does not undercount on exact-multiple budgets (float precision)", () => {
+    expect(fitCountToBudget(0.1, 3, 0.3).count).toBe(3);
+    expect(fitCountToBudget(0.4, 3, 1.2).count).toBe(3);
+  });
+  it("passes count through when unit cost is 0 (unpriceable)", () => {
+    expect(fitCountToBudget(0, 5, 0.01)).toEqual({ count: 5 });
   });
 });
 
