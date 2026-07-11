@@ -1,38 +1,121 @@
 /**
- * Gemini Image MCP Server — Constants
+ * gemini-media-mcp — model registries, pricing, limits.
+ * All model IDs live HERE and nowhere else. Preview IDs drift; update this file only.
+ * Verified against ai.google.dev docs on 2026-07-11 (see SPEC §2).
  */
-
 import * as os from "node:os";
 import * as path from "node:path";
 
-// Default model for image generation
-export const DEFAULT_MODEL = "gemini-3.1-flash-image-preview"; // Nano Banana 2
+export type ModelKind = "image" | "video" | "music" | "tts";
 
-// Available models for image generation
 export const IMAGE_MODELS = {
   "nano-banana-2": {
-    id: "gemini-3.1-flash-image-preview",
+    id: "gemini-3.1-flash-image",
     name: "Nano Banana 2",
-    description: "Best balance of quality, speed, and cost. Supports 4K output. Default choice.",
-    costPerImage: "$0.045"
+    description: "Default. Best balance of quality/speed/cost. 4K capable. Supports video-to-image.",
+  },
+  "nano-banana-2-lite": {
+    id: "gemini-3.1-flash-lite-image",
+    name: "Nano Banana 2 Lite",
+    description: "Drafts and fast iteration (~4s). 1K only.",
   },
   "nano-banana-pro": {
-    id: "gemini-3-pro-image-preview",
+    id: "gemini-3-pro-image",
     name: "Nano Banana Pro",
-    description: "Higher fidelity, better text rendering. Use for hero images and product shots.",
-    costPerImage: "$0.134"
-  }
+    description: "Hero images, precise text rendering, strongest reference consistency.",
+  },
 } as const;
 
-// Supported aspect ratios
+export const VIDEO_MODELS = {
+  omni: {
+    id: "gemini-omni-flash-preview",
+    name: "Gemini Omni Flash",
+    api: "interactions" as const,
+    description: "Default. 3-10s, 720p, native audio, conversational editing. Cheap and fast.",
+  },
+  veo: {
+    id: "veo-3.1-generate-preview",
+    name: "Veo 3.1",
+    api: "veo" as const,
+    description: "Highest quality. 4/6/8s, up to 4K, first/last frame, refs, extension.",
+  },
+  "veo-fast": {
+    id: "veo-3.1-fast-generate-preview",
+    name: "Veo 3.1 Fast",
+    api: "veo" as const,
+    description: "Veo features at a fraction of the price.",
+  },
+  "veo-lite": {
+    id: "veo-3.1-lite-generate-preview",
+    name: "Veo 3.1 Lite",
+    api: "veo" as const,
+    description: "Cheapest Veo. No 4K, no extension.",
+  },
+} as const;
+
+export const MUSIC_MODELS = {
+  "lyria-clip": { id: "lyria-3-clip-preview", name: "Lyria 3 Clip", description: "Music clips up to 30s." },
+  "lyria-pro": { id: "lyria-3-pro-preview", name: "Lyria 3 Pro", description: "Full-length songs." },
+} as const;
+
+export const TTS_MODEL_ID = "gemini-3.1-flash-tts-preview";
+export const ENHANCER_MODEL_ID = "gemini-3.1-flash-lite";
+
+const REGISTRIES: Record<ModelKind, Record<string, { id: string }>> = {
+  image: IMAGE_MODELS,
+  video: VIDEO_MODELS,
+  music: MUSIC_MODELS,
+  tts: { tts: { id: TTS_MODEL_ID } },
+};
+
+const DEFAULTS: Record<ModelKind, string> = {
+  image: IMAGE_MODELS["nano-banana-2"].id,
+  video: VIDEO_MODELS.omni.id,
+  music: MUSIC_MODELS["lyria-clip"].id,
+  tts: TTS_MODEL_ID,
+};
+
+/** Friendly name → model ID; raw IDs pass through; undefined → kind default. */
+export function resolveModel(input: string | undefined, kind: ModelKind): string {
+  if (!input) return DEFAULTS[kind];
+  const key = input.toLowerCase().trim().replace(/\s+/g, "-");
+  const reg = REGISTRIES[kind];
+  if (key in reg) return reg[key].id;
+  return input;
+}
+
+// ── Pricing (USD, standard tier; batch = 0.5×) — SPEC §2 ────────────────────
+export type ImageResolution = "512px" | "1K" | "2K" | "4K";
+export type VideoResolution = "720p" | "1080p" | "4k";
+
+export const PRICING = {
+  image: {
+    "gemini-3.1-flash-image": { "512px": 0.045, "1K": 0.067, "2K": 0.101, "4K": 0.151 },
+    "gemini-3.1-flash-lite-image": { "1K": 0.0336 },
+    "gemini-3-pro-image": { "1K": 0.134, "2K": 0.134, "4K": 0.24 },
+  } as Record<string, Partial<Record<ImageResolution, number>>>,
+  videoPerSecond: {
+    "gemini-omni-flash-preview": { "720p": 0.1 },
+    "veo-3.1-generate-preview": { "720p": 0.4, "1080p": 0.4, "4k": 0.6 },
+    "veo-3.1-fast-generate-preview": { "720p": 0.1, "1080p": 0.12, "4k": 0.3 },
+    "veo-3.1-lite-generate-preview": { "720p": 0.05, "1080p": 0.08 },
+  } as Record<string, Partial<Record<VideoResolution, number>>>,
+  music: { "lyria-3-clip-preview": 0.04, "lyria-3-pro-preview": 0.08 } as Record<string, number>,
+  tts: { textInPerMTok: 1.0, audioOutPerMTok: 20.0 },
+  batchMultiplier: 0.5,
+} as const;
+
 export const ASPECT_RATIOS = [
-  "1:1", "3:2", "2:3", "3:4", "4:3",
-  "4:5", "5:4", "9:16", "16:9", "21:9",
-  "1:4", "4:1", "1:8", "8:1"
+  "1:1", "3:2", "2:3", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9",
 ] as const;
 
-// Default output directory (override with the IMAGE_OUTPUT_DIR env var)
-export const DEFAULT_OUTPUT_DIR = path.join(os.homedir(), "gemini-images");
+export const VIDEO_ASPECT_RATIOS = ["16:9", "9:16"] as const;
+export const VEO_DURATIONS = [4, 6, 8] as const;
+export const OMNI_ASSUMED_SECONDS = 10; // Omni duration is model-chosen (3-10s); estimate worst case
+export const MAX_REFERENCE_IMAGES = 14; // images; Veo caps at 3 (enforced in video tool)
+export const VEO_MAX_REFERENCE_IMAGES = 3;
+export const SAFE_TIMEOUT_MS = 50_000;
+export const VEO_POLL_INTERVAL_MS = 10_000;
+export const BATCH_POLL_INTERVAL_MS = 60_000;
 
-// Default references directory (inside the output dir)
-export const DEFAULT_REFERENCES_DIR = path.join(DEFAULT_OUTPUT_DIR, "references");
+export const DEFAULT_MEDIA_DIR = path.join(os.homedir(), "gemini-media");

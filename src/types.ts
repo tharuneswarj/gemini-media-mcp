@@ -1,36 +1,103 @@
-/**
- * Gemini Image MCP Server — Type Definitions
- */
+import type { GoogleGenAI } from "@google/genai";
+import type { BrandKit, Config } from "./config.js";
+import type { StorageAdapter } from "./core/storage/types.js";
+import type { JobRegistry } from "./core/jobs/registry.js";
+import type { SessionStore } from "./core/sessions.js";
 
-export interface GeneratedImage {
-  /** Base64-encoded image data */
+// ── Errors ───────────────────────────────────────────────────────────────────
+export type ErrorKind =
+  | "safety" | "quota" | "overloaded" | "invalid_model"
+  | "expired_session" | "invalid_input" | "network" | "unknown";
+
+export interface ClassifiedError {
+  kind: ErrorKind;
+  message: string;   // what happened
+  guidance: string;  // what to do about it
+}
+
+// ── Generation results (core layer) ─────────────────────────────────────────
+export interface MediaBlob {
   base64Data: string;
-  /** MIME type of the image */
   mimeType: string;
-  /** Local file path where the image was saved */
-  filePath: string;
-  /** Filename */
-  filename: string;
 }
 
-export interface GenerationResult {
-  /** Whether the generation was successful */
+export interface GenResult {
   success: boolean;
-  /** The model used */
   model: string;
-  /** The prompt used */
   prompt: string;
-  /** Generated images */
-  images: GeneratedImage[];
-  /** Any text response from the model */
+  media: MediaBlob[];
   textResponse?: string;
-  /** Error message if failed */
-  error?: string;
+  interactionId?: string; // set when produced via the Interactions API
+  error?: ClassifiedError;
 }
 
-export interface ImageSaveOptions {
-  /** Directory to save images */
-  outputDir: string;
-  /** Prefix for filenames */
-  prefix: string;
+// ── Storage layer ────────────────────────────────────────────────────────────
+export type MediaKind = "image" | "video" | "audio";
+
+export interface SavedMedia {
+  filePath: string;
+  filename: string;
+  mimeType: string;
+  url: string | null; // always null on local disk; R2 presigned URL later
+}
+
+export interface Sidecar {
+  prompt: string;
+  model: string;
+  params: Record<string, unknown>;
+  estimated_cost: number;
+  created: string;
+  job_id?: string;
+  session_id?: string;
+  source_files?: string[];
+}
+
+export interface MediaListing {
+  filename: string;
+  filePath: string;
+  kind: MediaKind;
+  size: number;
+  created: Date;
+  promptSnippet?: string; // from sidecar, if present
+}
+
+// ── Jobs ─────────────────────────────────────────────────────────────────────
+export type JobKind = "image-bg" | "video-veo" | "video-omni" | "music" | "batch";
+export type JobState = "pending" | "running" | "retrying" | "complete" | "failed";
+
+export interface JobRecord {
+  id: string;
+  kind: JobKind;
+  state: JobState;
+  model: string;
+  prompt: string;
+  remoteRef?: string; // Veo operation name / batch job name / remote file name
+  attempts: number;
+  estimatedCost: number;
+  created: string; // ISO
+  updated: string; // ISO
+  outputs: string[]; // absolute file paths
+  error?: ClassifiedError;
+  meta?: Record<string, unknown>; // prefix, outputDir, params — whatever finalization needs
+}
+
+// ── Sessions (multi-turn refinement) ─────────────────────────────────────────
+export interface SessionRecord {
+  sessionId: string;
+  model: string;
+  lastInteractionId: string;
+  mediaKind: MediaKind;
+  lastOutputPath: string;
+  created: string;
+  updated: string;
+}
+
+// ── Dependency injection ─────────────────────────────────────────────────────
+export interface Deps {
+  config: Config;
+  storage: StorageAdapter;
+  registry: JobRegistry;
+  sessions: SessionStore;
+  ai: GoogleGenAI;
+  brands: Record<string, BrandKit>; // loaded from brands.json at startup
 }
