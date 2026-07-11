@@ -26,11 +26,13 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     const n = v === undefined ? NaN : Number(v);
     return Number.isFinite(n) ? n : fallback;
   };
+  // Display rate must be a positive finite number; anything else (unset, junk, ≤0) → no INR display.
+  const inr = num(env.COST_DISPLAY_INR_RATE, 0);
   return {
     apiKey,
     mediaDir: env.MEDIA_OUTPUT_DIR ?? env.IMAGE_OUTPUT_DIR ?? DEFAULT_MEDIA_DIR,
     costConfirmThresholdUsd: num(env.COST_CONFIRM_THRESHOLD_USD, 1.0),
-    inrRate: env.COST_DISPLAY_INR_RATE ? num(env.COST_DISPLAY_INR_RATE, 0) || null : null,
+    inrRate: inr > 0 ? inr : null,
     retryMaxAttempts: num(env.RETRY_MAX_ATTEMPTS, 3),
   };
 }
@@ -48,7 +50,7 @@ export interface Brandable {
   reference_folder?: string;
 }
 
-export function applyBrand<T extends Brandable>(params: T, kit: BrandKit | undefined): T {
+export function applyBrand<T extends Brandable>(params: T, kit: BrandKit | undefined): T & Brandable {
   if (!kit) return params;
   return {
     ...params,

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { loadConfig, applyBrand, type BrandKit } from "../src/config.js";
+import { loadConfig, loadBrandKits, applyBrand, type BrandKit } from "../src/config.js";
 
 describe("loadConfig", () => {
   it("requires GEMINI_API_KEY", () => {
@@ -28,6 +28,21 @@ describe("loadConfig", () => {
   it("prefers MEDIA_OUTPUT_DIR over IMAGE_OUTPUT_DIR", () => {
     const c = loadConfig({ GEMINI_API_KEY: "k", MEDIA_OUTPUT_DIR: "/new", IMAGE_OUTPUT_DIR: "/old" });
     expect(c.mediaDir).toBe("/new");
+  });
+  it("rejects non-positive or unparseable INR rates as null", () => {
+    expect(loadConfig({ GEMINI_API_KEY: "k", COST_DISPLAY_INR_RATE: "-88" }).inrRate).toBeNull();
+    expect(loadConfig({ GEMINI_API_KEY: "k", COST_DISPLAY_INR_RATE: "abc" }).inrRate).toBeNull();
+  });
+});
+
+describe("loadBrandKits", () => {
+  const stub = (json: unknown) => ({ readRootJson: async () => json }) as never;
+  it("returns {} when brands.json is absent or unreadable", async () => {
+    expect(await loadBrandKits(stub(null))).toEqual({});
+  });
+  it("passes parsed kits through", async () => {
+    const kits = { "tiny-leaves": { style_prefix: "Soft light." } };
+    expect(await loadBrandKits(stub(kits))).toEqual(kits);
   });
 });
 
