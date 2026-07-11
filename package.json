@@ -1,44 +1,33 @@
 {
-  "name": "gemini-image-mcp",
-  "version": "1.0.0",
-  "description": "MCP server for Google Gemini image generation — timeout-safe background saves, reference-based character consistency, and parallel variants (Nano Banana 2 / Nano Banana Pro)",
+  "name": "gemini-media-mcp",
+  "version": "2.0.0",
+  "description": "Gemini media MCP server — images, video (Omni + Veo), music, TTS, batch — with persistent jobs and cost controls",
   "type": "module",
+  "bin": { "gemini-media-mcp": "dist/index.js" },
   "main": "dist/index.js",
-  "bin": {
-    "gemini-image-mcp": "dist/index.js"
-  },
-  "files": [
-    "dist"
-  ],
   "scripts": {
-    "start": "node dist/index.js",
-    "dev": "tsx watch src/index.ts",
     "build": "tsc",
-    "clean": "rimraf dist",
-    "prepublishOnly": "npm run build"
+    "start": "node dist/index.js",
+    "dev": "tsx src/index.ts",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "smoke": "tsx scripts/smoke.ts",
+    "typecheck": "tsc --noEmit"
   },
   "license": "MIT",
   "author": "Tharun Eswar",
-  "repository": "github:tharuneswarj/gemini-image-mcp",
-  "keywords": [
-    "mcp",
-    "gemini",
-    "image-generation",
-    "nano-banana",
-    "claude"
-  ],
-  "engines": {
-    "node": ">=18"
-  },
+  "repository": "github:tharuneswarj/gemini-media-mcp",
+  "engines": { "node": ">=18" },
   "dependencies": {
-    "@google/genai": "^1.0.0",
+    "@google/genai": "^2.11.0",
     "@modelcontextprotocol/sdk": "^1.6.1",
     "zod": "^3.23.8"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
-    "tsx": "^4.19.2",
+    "rimraf": "^6.0.0",
+    "tsx": "^4.23.0",
     "typescript": "^5.7.2",
-    "rimraf": "^6.0.0"
+    "vitest": "^4.1.10"
   }
 }
