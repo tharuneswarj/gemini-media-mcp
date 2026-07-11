@@ -80,7 +80,7 @@ export function resolveModel(input: string | undefined, kind: ModelKind): string
   if (!input) return DEFAULTS[kind];
   const key = input.toLowerCase().trim().replace(/\s+/g, "-");
   const reg = REGISTRIES[kind];
-  if (key in reg) return reg[key].id;
+  if (Object.hasOwn(reg, key)) return reg[key].id;
   return input;
 }
 

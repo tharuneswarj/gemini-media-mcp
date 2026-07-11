@@ -21,6 +21,7 @@ export interface MediaBlob {
   mimeType: string;
 }
 
+// Not a discriminated union: always guard error access with ?. — success=false implies error is set by convention, not by the type system.
 export interface GenResult {
   success: boolean;
   model: string;
@@ -32,6 +33,7 @@ export interface GenResult {
 }
 
 // ── Storage layer ────────────────────────────────────────────────────────────
+// NOTE: distinct from ModelKind in constants.ts — music and tts both produce MediaKind "audio".
 export type MediaKind = "image" | "video" | "audio";
 
 export interface SavedMedia {
