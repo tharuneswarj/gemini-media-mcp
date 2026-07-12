@@ -1,0 +1,12 @@
+// TODO(cloud-phase): enable noUncheckedIndexedAccess — 25 errors as of 2026-07-12 (Task 15
+// hardening pass counted them: scripts/smoke.ts, src/constants.ts, src/tools/batch.ts,
+// src/tools/images.ts, src/tools/shared.ts, src/tools/video.ts, and 3 test files). Over the
+// ≤15 threshold set for the Task 1 trial, so deferred rather than fixed inline here.
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": "."
+  },
+  "include": ["src/**/*", "tests/**/*", "scripts/**/*"]
+}
