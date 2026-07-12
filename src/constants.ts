@@ -116,6 +116,7 @@ export const MAX_REFERENCE_IMAGES = 14; // images; Veo caps at 3 (enforced in vi
 export const VEO_MAX_REFERENCE_IMAGES = 3;
 export const SAFE_TIMEOUT_MS = 50_000;
 export const VEO_POLL_INTERVAL_MS = 10_000;
+export const VEO_POLL_DEADLINE_MS = 15 * 60_000; // stop polling a Veo operation after 15min (~6min is the documented worst case)
 export const BATCH_POLL_INTERVAL_MS = 60_000;
 
 export const DEFAULT_MEDIA_DIR = path.join(os.homedir(), "gemini-media");

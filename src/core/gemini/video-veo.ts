@@ -15,12 +15,14 @@
  *   - VideoGenerationReferenceImage.referenceType is the real enum VideoGenerationReferenceType
  *     ("ASSET" | "STYLE", uppercase) — NOT the lowercase "asset" string a first draft of this
  *     file assumed.
- *   - GenerateVideosOperation is a `declare class` (implements Operation<GenerateVideosResponse>)
- *     that requires a `_fromAPIResponse` method. That's fine for operations we get straight from
- *     the SDK (start/poll both return live instances) but makes it impossible to *construct* a
- *     type-correct handle from just a remembered operation name after a server restart. That one
- *     unavoidable gap is isolated to the resume call site in tools/video.ts (a documented
- *     `as unknown as GenerateVideosOperation` cast) — everything in this file is real-typed.
+ *   - GenerateVideosOperation is a RUNTIME-exported class (implements
+ *     Operation<GenerateVideosResponse>) whose prototype carries `_fromAPIResponse` — and the
+ *     SDK's getVideosOperation unconditionally CALLS that method on whatever operation object
+ *     it is handed (verified in 2.11.0 dist/node/index.mjs). So resume-after-restart must
+ *     rebuild a REAL instance (`Object.assign(new GenerateVideosOperation(), { name })`), never
+ *     a plain `{ name }` literal (that would TypeError on the first poll). The reconstruction
+ *     lives at the resume call site in tools/video.ts; tests/video-resume.test.ts locks the
+ *     prototype contract this depends on.
  */
 import type { GoogleGenAI } from "@google/genai";
 import { VideoGenerationReferenceType } from "@google/genai";
