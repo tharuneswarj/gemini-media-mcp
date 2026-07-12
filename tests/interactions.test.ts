@@ -41,7 +41,7 @@ describe("createInteraction REST fallback", () => {
     expect(res.media).toHaveLength(0);
   });
   it("prefers the SDK path when ai.interactions.create exists", async () => {
-    const sdkCreate = vi.fn(async () => ({ id: "ix_sdk", outputImage: { data: "c2Rr", mimeType: "image/png" } }));
+    const sdkCreate = vi.fn(async (_body: unknown) => ({ id: "ix_sdk", outputImage: { data: "c2Rr", mimeType: "image/png" } }));
     const fetchSpy = stubFetch({ id: "never" });
     const res = await createInteraction(
       { ai: { interactions: { create: sdkCreate } } as never, apiKey: "K" },
@@ -51,6 +51,32 @@ describe("createInteraction REST fallback", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(res.id).toBe("ix_sdk");
     expect(res.media[0]).toEqual({ base64Data: "c2Rr", mimeType: "image/png" }); // camelCase normalized too
+
+    // CreateModelInteraction (SDK .d.ts) is snake_case end-to-end — camelCase keys would be silently dropped.
+    const sentBody = sdkCreate.mock.calls[0][0] as Record<string, unknown>;
+    expect(sentBody.model).toBe("m");
+    expect(sentBody.response_format).toEqual({ type: "image" });
+    expect(sentBody).not.toHaveProperty("responseFormat");
+  });
+  it("sends snake_case chaining and config keys on the SDK path", async () => {
+    const sdkCreate = vi.fn(async (_body: unknown) => ({ id: "ix_chain" }));
+    const res = await createInteraction(
+      { ai: { interactions: { create: sdkCreate } } as never, apiKey: "K" },
+      {
+        model: "gemini-omni-flash-preview",
+        input: [{ type: "image", mimeType: "image/png", data: "aW1n" }],
+        previousInteractionId: "ix_1",
+        generationConfig: { video_config: { task: "image_to_video" } },
+      }
+    );
+    expect(res.id).toBe("ix_chain");
+    const sentBody = sdkCreate.mock.calls[0][0] as Record<string, unknown>;
+    expect(sentBody.previous_interaction_id).toBe("ix_1");
+    expect(sentBody).not.toHaveProperty("previousInteractionId");
+    expect(sentBody.generation_config).toEqual({ video_config: { task: "image_to_video" } });
+    expect(sentBody).not.toHaveProperty("generationConfig");
+    // Content parts are snake_case too (mime_type, not mimeType).
+    expect(sentBody.input).toEqual([{ type: "image", mime_type: "image/png", data: "aW1n" }]);
   });
   it("throws on HTTP errors with body text", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => ({ ok: false, status: 429, text: async () => "RESOURCE_EXHAUSTED" })));

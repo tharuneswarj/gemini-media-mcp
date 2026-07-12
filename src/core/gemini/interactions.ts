@@ -95,27 +95,8 @@ export async function createInteraction(deps: InteractionDeps, req: InteractionR
   const sdkInteractions = (deps.ai as unknown as { interactions?: { create?: (r: unknown) => Promise<unknown> } })
     .interactions;
 
-  if (typeof sdkInteractions?.create === "function") {
-    const raw = await sdkInteractions.create({
-      model: req.model,
-      input:
-        typeof req.input === "string"
-          ? req.input
-          : req.input.map((p) => ({
-              type: p.type,
-              text: p.text,
-              mimeType: p.mimeType,
-              data: p.data,
-              uri: p.uri,
-            })),
-      previousInteractionId: req.previousInteractionId,
-      responseFormat: req.responseFormat,
-      generationConfig: req.generationConfig,
-    });
-    return normalize(raw);
-  }
-
-  // REST fallback
+  // The Interactions surface is snake_case end-to-end (unlike the rest of the SDK) — one body
+  // serves both SDK and REST paths; verified against @google/genai 2.11.0 .d.ts (CreateModelInteraction).
   const body: Record<string, unknown> = {
     model: req.model,
     input: typeof req.input === "string" ? req.input : req.input.map(toRestPart),
@@ -124,6 +105,12 @@ export async function createInteraction(deps: InteractionDeps, req: InteractionR
   if (req.responseFormat) body.response_format = req.responseFormat;
   if (req.generationConfig) body.generation_config = req.generationConfig;
 
+  if (typeof sdkInteractions?.create === "function") {
+    const raw = await sdkInteractions.create(body);
+    return normalize(raw);
+  }
+
+  // REST fallback
   const resp = await fetch(`${REST_BASE}/interactions`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-goog-api-key": deps.apiKey },
