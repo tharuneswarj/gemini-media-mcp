@@ -23,4 +23,8 @@ describe("SessionStore", () => {
     expect(store2.get(s.sessionId)?.lastInteractionId).toBe("ix_2");
     expect(store2.get("ses_missing")).toBeUndefined();
   });
+  it("rejects updates to unknown sessions", async () => {
+    const store = await SessionStore.load(storage);
+    await expect(store.update("ses_missing", { lastInteractionId: "x" })).rejects.toThrow(/not found/i);
+  });
 });

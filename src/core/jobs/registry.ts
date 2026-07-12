@@ -19,6 +19,7 @@ export class JobRegistry {
     return new JobRegistry(storage, data ?? []);
   }
 
+  // Atomicity note: safe under concurrent callers ONLY because writeStateAtomic's body is fully synchronous (run-to-completion). If storage ever goes async internally, add a persist queue/mutex here.
   private async persist(): Promise<void> {
     await this.storage.writeStateAtomic("jobs.json", [...this.jobs.values()]);
   }
@@ -80,11 +81,13 @@ export class JobRegistry {
   recentFailureStats(limit = 20): { total: number; failed: number; overloaded: number; lastError?: ClassifiedError } {
     const recent = this.list({ limit }).filter((j) => j.state === "complete" || j.state === "failed");
     const failed = recent.filter((j) => j.state === "failed");
+    // "What just went wrong" = most recently UPDATED failure — a retried old job can fail after newer jobs, so created-desc order is wrong here.
+    const lastFailure = [...failed].sort((a, b) => b.updated.localeCompare(a.updated))[0];
     return {
       total: recent.length,
       failed: failed.length,
       overloaded: failed.filter((j) => j.error?.kind === "overloaded" || j.error?.kind === "quota").length,
-      lastError: failed[0]?.error,
+      lastError: lastFailure?.error,
     };
   }
 }

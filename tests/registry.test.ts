@@ -60,6 +60,28 @@ describe("JobRegistry", () => {
     expect(s.todayUsd).toBeCloseTo(0.05);
     expect(s.totalUsd).toBeCloseTo(0.15);
   });
+  it("lastError reflects the most recent failure, not the newest job", async () => {
+    const reg = await JobRegistry.load(storage);
+    const oldJob = await reg.create({ kind: "video-veo", model: "m", prompt: "old-created", estimatedCost: 0 });
+    await reg.update(oldJob.id, { created: "2020-01-01T00:00:00.000Z" });
+    const newJob = await reg.create({ kind: "image-bg", model: "m", prompt: "new-created", estimatedCost: 0 });
+    await reg.update(newJob.id, { state: "failed", error: { kind: "network", message: "Y failed first", guidance: "" } });
+    await new Promise((r) => setTimeout(r, 5));
+    await reg.update(oldJob.id, { state: "failed", error: { kind: "overloaded", message: "X failed last", guidance: "" } });
+    expect(reg.recentFailureStats(20).lastError?.message).toBe("X failed last");
+  });
+  it("survives concurrent updates to distinct jobs without losing any", async () => {
+    const reg = await JobRegistry.load(storage);
+    const jobs = await Promise.all(Array.from({ length: 10 }, (_, i) =>
+      reg.create({ kind: "image-bg", model: "m", prompt: `j${i}`, estimatedCost: 0.01 })));
+    await Promise.all(jobs.map((j) => reg.update(j.id, { state: "complete", outputs: [`/${j.id}.png`] })));
+    const reloaded = await JobRegistry.load(storage);
+    for (const j of jobs) {
+      expect(reloaded.get(j.id)?.state).toBe("complete");
+      expect(reloaded.get(j.id)?.outputs).toEqual([`/${j.id}.png`]);
+    }
+    expect(reloaded.spendSummary().totalUsd).toBeCloseTo(0.1);
+  });
   it("computes recent failure stats", async () => {
     const reg = await JobRegistry.load(storage);
     for (let i = 0; i < 3; i++) {

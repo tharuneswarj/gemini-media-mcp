@@ -103,6 +103,7 @@ export class LocalDiskStorage implements StorageAdapter {
     }
   }
 
+  // Deliberately sync-bodied: JobRegistry.persist() relies on run-to-completion for snapshot atomicity — do not convert to fs/promises without adding serialization upstream.
   async writeStateAtomic(name: string, data: unknown): Promise<void> {
     const p = this.statePath(name);
     this.ensure(path.dirname(p));
