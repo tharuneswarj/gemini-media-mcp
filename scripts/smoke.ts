@@ -1,0 +1,89 @@
+/**
+ * Gated real-API smoke test. Spends real money (~$0.10 for the image sections).
+ * Usage:  npm run smoke            (all sections)
+ *         npm run smoke -- images  (one section)
+ * Requires GEMINI_API_KEY in env or in a local .env file.
+ */
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { loadBrandKits, loadConfig } from "../src/config.js";
+import { makeGeminiClient } from "../src/core/gemini/client.js";
+import { JobRegistry } from "../src/core/jobs/registry.js";
+import { SessionStore } from "../src/core/sessions.js";
+import { LocalDiskStorage } from "../src/core/storage/local-disk.js";
+import { generateImageContent, refineImage } from "../src/core/gemini/images.js";
+import type { Deps } from "../src/types.js";
+
+// Minimal .env loader (no dependency)
+if (fs.existsSync(".env")) {
+  for (const line of fs.readFileSync(".env", "utf8").split("\n")) {
+    const m = line.match(/^\s*([A-Z_][A-Z0-9_]*)\s*=\s*(.*)\s*$/);
+    if (m && !process.env[m[1]]) process.env[m[1]] = m[2].replace(/^["']|["']$/g, "");
+  }
+}
+
+const only = process.argv[2];
+let failures = 0;
+
+async function section(name: string, fn: (deps: Deps) => Promise<void>, deps: Deps): Promise<void> {
+  if (only && only !== name) return;
+  const t0 = Date.now();
+  try {
+    await fn(deps);
+    console.log(`PASS  ${name}  (${((Date.now() - t0) / 1000).toFixed(1)}s)`);
+  } catch (err) {
+    failures++;
+    console.error(`FAIL  ${name}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+function assert(cond: unknown, msg: string): asserts cond {
+  if (!cond) throw new Error(msg);
+}
+
+async function main(): Promise<void> {
+  const config = { ...loadConfig(process.env), mediaDir: path.resolve("smoke-output") };
+  const storage = new LocalDiskStorage(config.mediaDir);
+  const deps: Deps = {
+    config, storage,
+    registry: await JobRegistry.load(storage),
+    sessions: await SessionStore.load(storage),
+    ai: makeGeminiClient(config.apiKey),
+    brands: await loadBrandKits(storage),
+  };
+
+  await section("images", async (d) => {
+    // 1. Cheap draft generation (lite, 1K)
+    const gen = await generateImageContent(d, { prompt: "A single ripe mango on a white plate, soft daylight, minimal." },
+      { model: "gemini-3.1-flash-lite-image", resolution: "1K", aspectRatio: "1:1" });
+    assert(gen.success, `generate failed: ${gen.error?.message}`);
+    const bytes = Buffer.from(gen.media[0].base64Data, "base64");
+    const saved = await d.storage.saveMedia({ bytes, mimeType: gen.media[0].mimeType, kind: "image", prefix: "smoke-gen" });
+    assert(fs.existsSync(saved.filePath), "generated file missing on disk");
+
+    // 2. Edit the generated image
+    const edit = await generateImageContent(d, {
+      prompt: "Change the plate to a dark slate board. Keep everything else identical.",
+      images: [{ base64Data: gen.media[0].base64Data, mimeType: gen.media[0].mimeType }],
+    }, { model: "gemini-3.1-flash-lite-image", resolution: "1K" });
+    assert(edit.success, `edit failed: ${edit.error?.message}`);
+  }, deps);
+
+  await section("refine", async (d) => {
+    // Interactions API end-to-end — THE step that verifies the new surface.
+    const gen = await generateImageContent(d, { prompt: "A tiny cartoon robot waving, flat colors." },
+      { model: "gemini-3.1-flash-lite-image", resolution: "1K" });
+    assert(gen.success, `seed generation failed: ${gen.error?.message}`);
+    const seed = await d.storage.saveMedia({
+      bytes: Buffer.from(gen.media[0].base64Data, "base64"), mimeType: gen.media[0].mimeType, kind: "image", prefix: "smoke-seed",
+    });
+    const r1 = await refineImage(d, { imagePath: seed.filePath, instruction: "Make the robot red.", model: "gemini-3.1-flash-image" });
+    assert(r1.result.success, `refine start failed: ${r1.result.error?.message} | RAW: ${JSON.stringify(r1.result.error)}`);
+    assert(r1.result.interactionId, "no interactionId returned — check interactions.ts normalize() against the live response shape");
+  }, deps);
+
+  console.log(failures ? `\n${failures} section(s) FAILED` : "\nAll smoke sections passed.");
+  process.exit(failures ? 1 : 0);
+}
+
+main().catch((e) => { console.error(e); process.exit(1); });
