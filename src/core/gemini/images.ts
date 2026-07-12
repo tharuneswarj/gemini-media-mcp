@@ -24,7 +24,7 @@
  */
 import { ThinkingLevel } from "@google/genai";
 import type { GenerateContentConfig } from "@google/genai";
-import type { Deps, GenResult, MediaBlob } from "../../types.js";
+import type { ClassifiedError, Deps, GenResult, MediaBlob } from "../../types.js";
 import { classifyGeminiError } from "../errors.js";
 import { createInteraction } from "./interactions.js";
 
@@ -61,22 +61,45 @@ function buildConfig(opts: ImageCallOptions): GenerateContentConfig {
   return config;
 }
 
+/** finishReason values that genuinely mean "filtered", vs. e.g. MAX_TOKENS (thinking ate the budget). */
+const SAFETY_FINISH_REASONS = new Set(["SAFETY", "RECITATION", "PROHIBITED_CONTENT"]);
+
 function extractResult(response: unknown, model: string, prompt: string): GenResult {
   const media: MediaBlob[] = [];
   let textResponse: string | undefined;
-  const candidates = (response as { candidates?: Array<{ content?: { parts?: Array<Record<string, unknown>> } }> }).candidates;
+  const candidates = (response as {
+    candidates?: Array<{ content?: { parts?: Array<Record<string, unknown>> }; finishReason?: unknown }>;
+  }).candidates;
   for (const part of candidates?.[0]?.content?.parts ?? []) {
     if (typeof part.text === "string") textResponse = (textResponse ?? "") + part.text;
     const inline = part.inlineData as { data?: string; mimeType?: string } | undefined;
     if (inline?.data) media.push({ base64Data: inline.data, mimeType: inline.mimeType ?? "image/png" });
   }
   if (media.length === 0) {
+    // Classify the empty result by the actual finish signal — not every empty response is a
+    // safety block (MAX_TOKENS from thinking is the classic false positive).
+    const finishReason = String(candidates?.[0]?.finishReason ?? "");
+    const blockReason = String(
+      (response as { promptFeedback?: { blockReason?: unknown } }).promptFeedback?.blockReason ?? ""
+    );
+    const isSafety = SAFETY_FINISH_REASONS.has(finishReason) || blockReason !== "";
+    if (isSafety) {
+      const reason = blockReason ? `blockReason: ${blockReason}` : `finishReason: ${finishReason}`;
+      return {
+        success: false, model, prompt, media, textResponse,
+        error: {
+          kind: "safety",
+          message: `${textResponse || "No image returned by the model."} (${reason})`,
+          guidance: "The prompt or an input may have been filtered. Rephrase and retry.",
+        },
+      };
+    }
     return {
       success: false, model, prompt, media, textResponse,
       error: {
-        kind: "safety",
-        message: textResponse || "No image returned by the model.",
-        guidance: "The prompt or an input may have been filtered. Rephrase and retry.",
+        kind: "unknown",
+        message: `The model returned no image (finishReason: ${finishReason || "none"}).${textResponse ? ` ${textResponse}` : ""}`,
+        guidance: "If finishReason is MAX_TOKENS, try thinking_level: 'minimal' or a shorter prompt; otherwise retry.",
       },
     };
   }
@@ -128,15 +151,30 @@ function interactionToGenResult(
 ): GenResult {
   const failedStatus = ix.status && ["failed", "cancelled", "budget_exceeded", "incomplete"].includes(ix.status);
   const success = ix.media.length > 0 && !failedStatus;
+  let error: ClassifiedError | undefined;
+  if (!success) {
+    // A failed status or empty media is NOT automatically a safety block (budget_exceeded
+    // isn't one, for instance). Default to "unknown", but run the message through the
+    // central classifier so safety/quota markers in the text still classify correctly.
+    const message = failedStatus
+      ? `Interaction status: ${ix.status}.${ix.text ? ` ${ix.text}` : ""}`
+      : (ix.text ?? "No image returned.");
+    const classified = classifyGeminiError(new Error(message));
+    error = {
+      kind: classified.kind,
+      message,
+      guidance: classified.kind === "unknown"
+        ? (failedStatus
+            ? `The interaction ended with status '${ix.status}' — check the status and retry or rephrase.`
+            : "The model returned no image. Rephrase the instruction and retry.")
+        : classified.guidance,
+    };
+  }
   return {
     success, model, prompt, media: ix.media,
     textResponse: note ? `${note}${ix.text ? ` ${ix.text}` : ""}` : ix.text,
     interactionId: ix.id,
-    error: success ? undefined : {
-      kind: "safety",
-      message: failedStatus ? `Interaction status: ${ix.status}. ${ix.text ?? ""}` : (ix.text ?? "No image returned."),
-      guidance: failedStatus ? "The interaction did not complete — check the status and retry or rephrase." : "Rephrase the instruction and retry.",
-    },
+    error,
   };
 }
 
@@ -155,12 +193,14 @@ export async function refineImage(
   const fmt = imageResponseFormat({ aspectRatio: args.aspectRatio, resolution: args.resolution });
 
   const freshFrom = async (imagePath: string, model: string, note?: string) => {
+    // Keep the note (e.g. "restarted after upstream expiry") visible on error paths too.
+    const withNote = (message: string) => (note ? `${note} ${message}` : message);
     const img = await deps.storage.readFileAsBase64(imagePath);
     if (!img) {
       return {
         result: {
           success: false, model, prompt: args.instruction, media: [] as MediaBlob[],
-          error: { kind: "invalid_input" as const, message: `Cannot read image at '${imagePath}'.`, guidance: "Check the path exists." },
+          error: { kind: "invalid_input" as const, message: withNote(`Cannot read image at '${imagePath}'.`), guidance: "Check the path exists." },
         },
         interactionModel: model, startedFresh: true,
       };
@@ -176,8 +216,12 @@ export async function refineImage(
       });
       return { result: interactionToGenResult(ix, model, args.instruction, note), interactionModel: model, startedFresh: true };
     } catch (err) {
+      const classified = classifyGeminiError(err);
       return {
-        result: { success: false, model, prompt: args.instruction, media: [] as MediaBlob[], error: classifyGeminiError(err) },
+        result: {
+          success: false, model, prompt: args.instruction, media: [] as MediaBlob[],
+          error: { ...classified, message: withNote(classified.message) },
+        },
         interactionModel: model, startedFresh: true,
       };
     }
