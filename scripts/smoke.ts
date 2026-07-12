@@ -106,6 +106,7 @@ async function main(): Promise<void> {
     assert(r.success && r.bytes, `music generation failed: ${r.errorMessage}`);
     assert(r.bytes!.length > 50_000, `music clip suspiciously small: ${r.bytes!.length}B`);
     const saved = await d.storage.saveMedia({ bytes: r.bytes!, mimeType: r.mimeType ?? "audio/mpeg", kind: "audio", prefix: "smoke-music" });
+    assert(saved.filePath.endsWith(".mp3") || saved.filePath.endsWith(".wav"), `expected .mp3 or .wav, got ${saved.filePath}`);
     console.log(`  music clip: ${saved.filePath} (${(r.bytes!.length / 1e3).toFixed(0)}KB)`);
   }, deps);
 

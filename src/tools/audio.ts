@@ -6,7 +6,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Deps } from "../types.js";
 import { TTS_MODEL_ID, resolveModel } from "../constants.js";
-import { estimateCost, formatCost } from "../core/cost.js";
+import { checkBudget, estimateCost, formatCost } from "../core/cost.js";
 import { classifyGeminiError } from "../core/errors.js";
 import { generateMusic } from "../core/gemini/music.js";
 import { generateSpeech } from "../core/gemini/tts.js";
@@ -23,11 +23,14 @@ Prompt with genre, mood, tempo, instrumentation — e.g. "warm lo-fi hip hop, 80
       model: z.string().optional().describe("lyria-clip (default) | lyria-pro"),
       prefix: z.string().optional(),
       output_dir: z.string().optional(),
+      confirm_cost: z.boolean().optional().describe("Set true to approve calls whose estimate exceeds the confirmation threshold."),
     }).strict(),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   }, async (params) => {
     const model = resolveModel(params.model, "music");
     const est = estimateCost({ kind: "music", model });
+    const budget = checkBudget(est, params.confirm_cost ?? false, deps.config);
+    if (!budget.ok) return errorResult(budget.message);
     const job = await deps.registry.create({
       kind: "music", model, prompt: params.prompt, estimatedCost: est,
       meta: { prefix: params.prefix ?? "music", outputDir: params.output_dir },
@@ -55,15 +58,18 @@ Prompt with genre, mood, tempo, instrumentation — e.g. "warm lo-fi hip hop, 80
     title: "Generate Speech (TTS)",
     description: `Text-to-speech voiceover via ${TTS_MODEL_ID}. Saves a .wav. Steer delivery with bracketed style cues in the text, e.g. "[warm, conversational] Welcome back...". Voices: Zephyr, Puck, Charon, Kore (default, firm), Fenrir (excitable), Leda (youthful), Orus, Aoede (breezy), Callirrhoe, Autonoe, Enceladus, Iapetus, Umbriel, Algieba, Despina, Erinome, Algenib, Rasalgethi, Laomedeia, Achernar, Alnilam, Schedar, Gacrux, Pulcherrima, Achird, Zubenelgenubi, Vindemiatrix, Sadachbia, Sadaltager, Sulafat. Cost ≈ $0.02-0.05 per few hundred words (estimate returned). Synchronous — returns the saved file directly.`,
     inputSchema: z.object({
-      text: z.string().min(1).max(8000).describe("What to say. Bracketed style cues allowed."),
+      text: z.string().min(1).max(2000).describe("What to say. Bracketed style cues allowed. Longer texts: split into multiple calls — cap revisited once live latency is measured."),
       voice: z.string().optional().describe("Prebuilt voice name (default Kore)."),
       prefix: z.string().optional(),
       output_dir: z.string().optional(),
+      confirm_cost: z.boolean().optional().describe("Set true to approve calls whose estimate exceeds the confirmation threshold."),
     }).strict(),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   }, async (params) => {
     const voice = params.voice ?? "Kore";
     const est = estimateCost({ kind: "tts", textChars: params.text.length });
+    const budget = checkBudget(est, params.confirm_cost ?? false, deps.config);
+    if (!budget.ok) return errorResult(budget.message);
     const r = await generateSpeech(deps, params.text, voice);
     if (!r.success || !r.bytes) return errorResult(r.error?.message ?? "TTS failed.", r.error?.guidance);
     const saved = await deps.storage.saveMedia({ bytes: r.bytes, mimeType: r.mimeType ?? "audio/wav", kind: "audio", prefix: params.prefix ?? "speech", outputDir: params.output_dir });

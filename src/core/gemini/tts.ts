@@ -53,6 +53,20 @@ export interface TtsResult {
   error?: ClassifiedError;
 }
 
+/** Bytes decide, not mime: normalize() defaults output_audio to "audio/wav"
+ *  when the API omits mime_type, so the mime alone can lie about raw PCM. */
+export function finalizeTtsAudio(raw: Buffer, mime: string): { bytes: Buffer; mimeType: string } {
+  if (raw.length >= 4 && raw.toString("ascii", 0, 4) === "RIFF") {
+    return { bytes: raw, mimeType: "audio/wav" };
+  }
+  const m = mime.toLowerCase();
+  if (m.includes("mpeg") || m.includes("mp3") || raw.toString("ascii", 0, 3) === "ID3") {
+    return { bytes: raw, mimeType: "audio/mpeg" };
+  }
+  const rateMatch = m.match(/rate=(\d+)/);
+  return { bytes: wavFromPcm(raw, rateMatch ? Number(rateMatch[1]) : 24000), mimeType: "audio/wav" };
+}
+
 export async function generateSpeech(deps: Deps, text: string, voice: string): Promise<TtsResult> {
   try {
     const ix = await createInteraction({ ai: deps.ai, apiKey: deps.config.apiKey }, {
@@ -73,13 +87,8 @@ export async function generateSpeech(deps: Deps, text: string, voice: string): P
       };
     }
     const raw = Buffer.from(inline.base64Data, "base64");
-    const mime = inline.mimeType ?? "";
-    if (mime.includes("wav") || mime.includes("mpeg") || mime.includes("mp3")) {
-      return { success: true, bytes: raw, mimeType: mime.includes("wav") ? "audio/wav" : "audio/mpeg" };
-    }
-    // Default Gemini TTS output: raw PCM (e.g. audio/l16;rate=24000) → wrap as WAV.
-    const rateMatch = mime.match(/rate=(\d+)/);
-    return { success: true, bytes: wavFromPcm(raw, rateMatch ? Number(rateMatch[1]) : 24000), mimeType: "audio/wav" };
+    const { bytes, mimeType } = finalizeTtsAudio(raw, inline.mimeType ?? "");
+    return { success: true, bytes, mimeType };
   } catch (err) {
     return { success: false, error: classifyGeminiError(err) };
   }
