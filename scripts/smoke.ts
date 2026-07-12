@@ -99,6 +99,26 @@ async function main(): Promise<void> {
     console.log(`  omni video: ${saved.filePath} (${(bytes.length / 1e6).toFixed(1)}MB)`);
   }, deps);
 
+  await section("music", async (d) => {
+    const { generateMusic } = await import("../src/core/gemini/music.js");
+    const { MUSIC_MODELS } = await import("../src/constants.js");
+    const r = await generateMusic(d, "Warm lo-fi hip hop, 80 BPM, vinyl crackle, mellow Rhodes chords, soft rain ambience.", MUSIC_MODELS["lyria-clip"].id);
+    assert(r.success && r.bytes, `music generation failed: ${r.errorMessage}`);
+    assert(r.bytes!.length > 50_000, `music clip suspiciously small: ${r.bytes!.length}B`);
+    const saved = await d.storage.saveMedia({ bytes: r.bytes!, mimeType: r.mimeType ?? "audio/mpeg", kind: "audio", prefix: "smoke-music" });
+    console.log(`  music clip: ${saved.filePath} (${(r.bytes!.length / 1e3).toFixed(0)}KB)`);
+  }, deps);
+
+  await section("tts", async (d) => {
+    const { generateSpeech } = await import("../src/core/gemini/tts.js");
+    const r = await generateSpeech(d, "Gemini media MCP smoke test passed.", "Kore");
+    assert(r.success && r.bytes, `tts generation failed: ${r.error?.message} | RAW: ${JSON.stringify(r.error)}`);
+    assert(r.bytes!.toString("ascii", 0, 4) === "RIFF", "tts output is not a WAV file (missing RIFF magic bytes)");
+    const saved = await d.storage.saveMedia({ bytes: r.bytes!, mimeType: r.mimeType ?? "audio/wav", kind: "audio", prefix: "smoke-tts" });
+    assert(saved.filePath.endsWith(".wav"), `expected a .wav file, got ${saved.filePath}`);
+    console.log(`  tts speech: ${saved.filePath} (${(r.bytes!.length / 1e3).toFixed(1)}KB)`);
+  }, deps);
+
   if (executed === 0) {
     console.error(`No section named '${only}'. Valid sections: ${sectionNames.join(", ")}`);
     process.exit(1);
