@@ -9,10 +9,12 @@ import { JobRegistry } from "./core/jobs/registry.js";
 import { SessionStore } from "./core/sessions.js";
 import { LocalDiskStorage } from "./core/storage/local-disk.js";
 import { buildServer } from "./server.js";
+import { resumeVideoJobs } from "./tools/video.js";
 import type { Deps } from "./types.js";
 
 /** Interactive image promises don't survive a restart; mark them failed honestly.
- *  (Task 11 extends this with real resume for video/batch jobs, which have remote refs.) */
+ *  Video jobs are handled separately by resumeVideoJobs (Veo has a remote operation
+ *  name to resume against; Omni does not, so orphaned Omni jobs get marked failed there instead). */
 async function reconcileJobsOnStartup(deps: Deps): Promise<void> {
   for (const job of deps.registry.incomplete()) {
     if (job.kind === "image-bg") {
@@ -39,7 +41,8 @@ async function main(): Promise<void> {
   const brands = await loadBrandKits(storage);
   const deps: Deps = { config, storage, registry, sessions, ai, brands };
 
-  await reconcileJobsOnStartup(deps);
+  await reconcileJobsOnStartup(deps); // still fails orphaned image-bg jobs
+  resumeVideoJobs(deps);              // re-attaches Veo pollers via remoteRef; fails orphaned Omni jobs
 
   const server = buildServer(deps);
   await server.connect(new StdioServerTransport());

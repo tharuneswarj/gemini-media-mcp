@@ -86,6 +86,19 @@ async function main(): Promise<void> {
     assert(r1.result.interactionId, "no interactionId returned — check interactions.ts normalize() against the live response shape");
   }, deps);
 
+  await section("video-omni", async (d) => {
+    const { generateOmniVideo } = await import("../src/core/gemini/video-omni.js");
+    const { downloadFromUri } = await import("../src/core/gemini/interactions.js");
+    const r = await generateOmniVideo(d, { prompt: "A paper boat drifting on a puddle, gentle rain, close-up.", task: "text_to_video", aspectRatio: "16:9" });
+    assert(r.interactionId || r.media.length || r.fileUris.length, "omni returned nothing");
+    const bytes = r.media[0]
+      ? Buffer.from(r.media[0].base64Data, "base64")
+      : await downloadFromUri(d.config.apiKey, r.fileUris[0]);
+    assert(bytes.length > 10_000, `video suspiciously small: ${bytes.length}B`);
+    const saved = await d.storage.saveMedia({ bytes, mimeType: "video/mp4", kind: "video", prefix: "smoke-omni" });
+    console.log(`  omni video: ${saved.filePath} (${(bytes.length / 1e6).toFixed(1)}MB)`);
+  }, deps);
+
   if (executed === 0) {
     console.error(`No section named '${only}'. Valid sections: ${sectionNames.join(", ")}`);
     process.exit(1);
