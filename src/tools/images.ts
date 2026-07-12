@@ -186,7 +186,7 @@ Give 3-5 clean refs from different angles/expressions. Describe the NEW scene re
   server.registerTool("gemini_generate_variants", {
     title: "Generate Multiple Image Variants",
     description: `Fire 2-4 parallel generations of the same prompt (background jobs) and pick the best. All save to disk as they finish; returns job ids immediately.
-max_budget (USD) trims the count to fit — e.g. 10 lite drafts under $0.30. For big non-urgent runs use gemini_batch_generate instead (50% cheaper).`,
+max_budget (USD) trims the count to fit — e.g. 4 lite drafts under $0.15. For bigger runs (5+ images) use gemini_batch_generate instead (no count cap, 50% cheaper).`,
     inputSchema: z.object({
       prompt: z.string().min(1).max(5000),
       count: z.number().int().min(2).max(4).optional().describe("How many variants (default 3)."),
