@@ -28,12 +28,21 @@ export async function enhancePrompt(
     const response = await deps.ai.models.generateContent({
       model: ENHANCER_MODEL_ID,
       contents: prompt,
-      config: { systemInstruction: SYSTEMS[kind], maxOutputTokens: 500 },
+      config: {
+        systemInstruction: SYSTEMS[kind],
+        maxOutputTokens: 500,
+        // Prompt expansion needs no reasoning — and default thinking could eat the
+        // 500-token cap, leaving empty text (the MAX_TOKENS failure mode images.ts hit).
+        thinkingConfig: { thinkingBudget: 0 },
+      },
     });
     const text = response.text?.trim();
+    // <20 chars is noise, not an expansion — fail open.
     if (text && text.length >= 20) return { prompt: text, enhanced: true };
+    console.error(`[enhancer] thin output (${text?.length ?? 0} chars) — using original prompt`);
     return { prompt, enhanced: false };
-  } catch {
+  } catch (err) {
+    console.error(`[enhancer] failed, using original prompt: ${err instanceof Error ? err.message : String(err)}`);
     return { prompt, enhanced: false };
   }
 }
