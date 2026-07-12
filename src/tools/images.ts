@@ -14,7 +14,7 @@ const RESOLUTIONS = ["512px", "1K", "2K", "4K"] as const;
 
 const common = {
   model: z.string().optional().describe("Model: 'nano-banana-2' (default), 'nano-banana-2-lite' (drafts, ~4s, cheapest), 'nano-banana-pro' (hero images, text rendering), or a raw model ID."),
-  aspect_ratio: z.string().optional().describe(`Aspect ratio: ${ASPECT_RATIOS.join(", ")}. E.g. '4:5' Instagram portrait, '9:16' story/reel.`),
+  aspect_ratio: z.enum(ASPECT_RATIOS).optional().describe(`Aspect ratio: ${ASPECT_RATIOS.join(", ")}. E.g. '4:5' Instagram portrait, '9:16' story/reel.`),
   resolution: z.enum(RESOLUTIONS).optional().describe("Output resolution (uppercase K): 512px, 1K (default), 2K, 4K. Higher costs more — don't pay 4K for social-media output."),
   brand: z.string().optional().describe("Brand kit name from brands.json — merges reference folder, style prefix, and defaults. Explicit args win."),
   prefix: z.string().optional().describe("Filename prefix, e.g. 'product-hero-001'."),
@@ -30,6 +30,13 @@ function mergeBrand<T extends { prompt: string; aspect_ratio?: string; model?: s
   const kit = deps.brands[brand];
   if (!kit) return `Unknown brand kit '${brand}'. Available: ${Object.keys(deps.brands).join(", ") || "(none — create brands.json in the media dir)"}`;
   return applyBrand(params, kit);
+}
+
+const VIDEO_MIME: Record<string, string> = { mp4: "video/mp4", webm: "video/webm", mov: "video/quicktime" };
+
+function videoMimeFromPath(p: string): string {
+  const ext = p.slice(p.lastIndexOf(".") + 1).toLowerCase();
+  return VIDEO_MIME[ext] ?? "video/mp4";
 }
 
 async function readImages(deps: Deps, paths: string[]): Promise<MediaBlob[] | string> {
@@ -54,7 +61,7 @@ Prompting: describe the scene narratively (subject, camera, lighting, mood); sta
     inputSchema: z.object({
       prompt: z.string().min(1).max(5000).describe("Descriptive generation prompt."),
       enhance_prompt: z.boolean().optional().describe("Expand a terse prompt via flash-lite before generating (~free)."),
-      video_path: z.string().optional().describe("Local video file — generate an image FROM this video (cover frames, style pulls). Uses nano-banana-2."),
+      video_path: z.string().optional().describe("Local video file — generate an image FROM this video (cover frames, style pulls). Uses nano-banana-2. Large videos may exceed the interactive window during upload — prefer short clips (<20MB)."),
       thinking_level: z.enum(["minimal", "high"]).optional().describe("nano-banana-2 only. 'minimal' (default) is the cost saver."),
       ...common,
     }).strict(),
@@ -78,7 +85,8 @@ Prompting: describe the scene narratively (subject, camera, lighting, mood); sta
     let videoFileUri: string | undefined;
     if (params.video_path) {
       try {
-        videoFileUri = (await uploadFileAndWait(deps.ai, params.video_path, "video/mp4")).uri;
+        // 40s cap: the upload must leave room inside the 50s interactive window for generation.
+        videoFileUri = (await uploadFileAndWait(deps.ai, params.video_path, videoMimeFromPath(params.video_path), 40_000)).uri;
       } catch (err) {
         return errorResult(`Video upload failed: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -91,6 +99,7 @@ Prompting: describe the scene narratively (subject, camera, lighting, mood); sta
       outputDir: merged.output_dir,
       prompt, model, estimatedCost: est,
       params: { aspect_ratio: merged.aspect_ratio, resolution: merged.resolution, brand: params.brand, video_path: params.video_path, ...promptNote },
+      extra: promptNote,
     });
   });
 
@@ -225,7 +234,7 @@ max_budget (USD) trims the count to fit — e.g. 10 lite drafts under $0.30. For
             }
           })
           .catch(async (err) => { await deps.registry.update(job.id, { state: "failed", error: { kind: "unknown", message: String(err), guidance: "Re-run." } }); })
-      );
+      ).catch((e) => console.error(`[background] ${job.id} finalize failed: ${e}`)); // also catches the outer running-state update rejecting
     }
     return {
       content: [jsonBlock({
@@ -246,6 +255,7 @@ max_budget (USD) trims the count to fit — e.g. 10 lite drafts under $0.30. For
     description: `Iteratively refine an image across turns WITHOUT re-sending it each time (Interactions API sessions).
 Start: pass image_path (any local image) + instruction → returns session_id.
 Continue: pass session_id + the next instruction ("make the sky warmer", "now add the logo top-right").
+On continuation turns the session's original model is used; the model param is ignored.
 If the upstream session expires, the tool automatically restarts from the last output and tells you.`,
     inputSchema: z.object({
       instruction: z.string().min(1).max(2000).describe("The refinement instruction for this turn."),
@@ -257,7 +267,10 @@ If the upstream session expires, the tool automatically restarts from the last o
   }, async (params) => {
     const merged = mergeBrand(deps, { ...params, prompt: params.instruction }, params.brand);
     if (typeof merged === "string") return errorResult(merged);
-    const model = resolveModel(merged.model, "image");
+    // Continuation turns run on the SESSION's model (refineImage chains it regardless of the
+    // model param) — price and record against that, not whatever the caller passed this turn.
+    const sessionModel = params.session_id ? deps.sessions.get(params.session_id)?.model : undefined;
+    const model = sessionModel ?? resolveModel(merged.model, "image");
     const est = estimateCost({ kind: "image", model, resolution: merged.resolution as ImageResolution | undefined });
     const budget = checkBudget(est, params.confirm_cost ?? false, deps.config);
     if (!budget.ok) return errorResult(budget.message);
@@ -288,7 +301,11 @@ If the upstream session expires, the tool automatically restarts from the last o
         })).sessionId;
       }
     }
-    await deps.registry.update(job.id, { state: "complete", outputs: saved.map((s) => s.filePath) });
+    // sessionId lands in job meta so a lost response is recoverable via gemini_get_job.
+    await deps.registry.update(job.id, {
+      state: "complete", outputs: saved.map((s) => s.filePath),
+      meta: { ...deps.registry.get(job.id)?.meta, sessionId },
+    });
     return completeResponse(deps, {
       result, saved, estimatedCost: est,
       extra: { job_id: job.id, session_id: sessionId, started_fresh: startedFresh || undefined },

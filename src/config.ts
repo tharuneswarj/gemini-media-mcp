@@ -1,4 +1,4 @@
-import { DEFAULT_MEDIA_DIR } from "./constants.js";
+import { ASPECT_RATIOS, DEFAULT_MEDIA_DIR } from "./constants.js";
 import type { StorageAdapter } from "./core/storage/types.js";
 
 export interface Config {
@@ -37,9 +37,24 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
   };
 }
 
-/** brands.json lives at the media-dir root (user-authored); absent file → no kits. */
+const VALID_RESOLUTIONS: readonly string[] = ["512px", "1K", "2K", "4K"];
+
+/** brands.json lives at the media-dir root (user-authored); absent file → no kits.
+ *  Invalid default_resolution / default_aspect_ratio fields are dropped with a warning
+ *  (the rest of the kit survives) so one typo doesn't poison every branded call. */
 export async function loadBrandKits(storage: StorageAdapter): Promise<Record<string, BrandKit>> {
-  return (await storage.readRootJson<Record<string, BrandKit>>("brands.json")) ?? {};
+  const kits = (await storage.readRootJson<Record<string, BrandKit>>("brands.json")) ?? {};
+  for (const [name, kit] of Object.entries(kits)) {
+    if (kit.default_resolution !== undefined && !VALID_RESOLUTIONS.includes(kit.default_resolution)) {
+      console.error(`[config] brand '${name}': invalid default_resolution '${kit.default_resolution}' (expected one of: ${VALID_RESOLUTIONS.join(", ")}) — dropping the field`);
+      delete kit.default_resolution;
+    }
+    if (kit.default_aspect_ratio !== undefined && !(ASPECT_RATIOS as readonly string[]).includes(kit.default_aspect_ratio)) {
+      console.error(`[config] brand '${name}': invalid default_aspect_ratio '${kit.default_aspect_ratio}' (expected one of: ${ASPECT_RATIOS.join(", ")}) — dropping the field`);
+      delete kit.default_aspect_ratio;
+    }
+  }
+  return kits;
 }
 
 export interface Brandable {

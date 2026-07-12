@@ -1,7 +1,7 @@
 import type { Deps, GenResult, MediaKind, SavedMedia } from "../types.js";
 import { SAFE_TIMEOUT_MS } from "../constants.js";
 import { formatCost } from "../core/cost.js";
-import { isRetryable } from "../core/errors.js";
+import { classifyGeminiError, isRetryable } from "../core/errors.js";
 
 export type ContentBlock =
   | { type: "text"; text: string }
@@ -137,7 +137,10 @@ export async function runInteractiveImage(
     makePromise: () => Promise<GenResult>;
     prefix: string; outputDir?: string; prompt: string; model: string;
     estimatedCost: number; params: Record<string, unknown>; sourceFiles?: string[];
-    /** After success: create/update session, return session_id for the response. */
+    /** Extra fields surfaced in BOTH the pending and complete responses (e.g. enhanced_prompt). */
+    extra?: Record<string, unknown>;
+    /** After success: create/update session, return session_id for the response.
+     *  sessionAfter and the meta.sessionId plumbing below are wired by refine-like callers in later tasks. */
     sessionAfter?: (result: GenResult, saved: SavedMedia[]) => Promise<string | undefined>;
   }
 ): Promise<ToolResult> {
@@ -148,7 +151,10 @@ export async function runInteractiveImage(
   await deps.registry.update(job.id, { state: "running" });
 
   const work = withRetries(deps, opts.makePromise, (attempt) => {
-    if (attempt > 1) void deps.registry.update(job.id, { state: "retrying", attempts: attempt });
+    if (attempt > 1) {
+      deps.registry.update(job.id, { state: "retrying", attempts: attempt })
+        .catch((e) => console.error(`[background] ${job.id} retry-state update failed: ${e}`));
+    }
   });
 
   const outcome = await withTimeout(work);
@@ -163,7 +169,8 @@ export async function runInteractiveImage(
             jobId: job.id, sourceFiles: opts.sourceFiles,
           });
           const sessionId = await opts.sessionAfter?.(result, saved);
-          await deps.registry.update(job.id, { state: "complete", outputs: saved.map((s) => s.filePath), meta: { ...job.meta, sessionId } });
+          // Re-read live meta: `job` was captured before the race and may be stale by now.
+          await deps.registry.update(job.id, { state: "complete", outputs: saved.map((s) => s.filePath), meta: { ...deps.registry.get(job.id)?.meta, sessionId } });
           console.error(`[background] ${job.id} saved: ${saved.map((s) => s.filename).join(", ")}`);
         } else {
           await deps.registry.update(job.id, { state: "failed", error: result.error });
@@ -172,7 +179,8 @@ export async function runInteractiveImage(
       })
       .catch(async (err) => {
         await deps.registry.update(job.id, { state: "failed", error: { kind: "unknown", message: String(err), guidance: "Re-run the generation." } });
-      });
+      })
+      .catch((e) => console.error(`[background] ${job.id} finalize failed: ${e}`));
     return {
       content: [jsonBlock({
         status: "pending",
@@ -180,6 +188,7 @@ export async function runInteractiveImage(
         message: "Generation is taking longer than the interactive window. It continues in the background and will save to disk (with auto-retry on overload).",
         estimated_cost: opts.estimatedCost,
         tip: "Check gemini_get_job or gemini_list_media in ~30-60s.",
+        ...opts.extra,
       })],
     };
   }
@@ -189,15 +198,23 @@ export async function runInteractiveImage(
     await deps.registry.update(job.id, { state: "failed", error: result.error });
     return genErrorResult(result);
   }
-  const saved = await saveResult(deps, result, {
-    kind: "image", prefix: opts.prefix, outputDir: opts.outputDir,
-    params: opts.params, estimatedCost: opts.estimatedCost,
-    jobId: job.id, sourceFiles: opts.sourceFiles,
-  });
-  const sessionId = await opts.sessionAfter?.(result, saved);
-  await deps.registry.update(job.id, { state: "complete", outputs: saved.map((s) => s.filePath) });
-  return completeResponse(deps, {
-    result, saved, estimatedCost: opts.estimatedCost,
-    extra: { job_id: job.id, ...(sessionId ? { session_id: sessionId } : {}) },
-  });
+  // Guard the whole finalization so a save/session/ledger throw never strands the job in "running".
+  try {
+    const saved = await saveResult(deps, result, {
+      kind: "image", prefix: opts.prefix, outputDir: opts.outputDir,
+      params: opts.params, estimatedCost: opts.estimatedCost,
+      jobId: job.id, sourceFiles: opts.sourceFiles,
+    });
+    const sessionId = await opts.sessionAfter?.(result, saved);
+    await deps.registry.update(job.id, { state: "complete", outputs: saved.map((s) => s.filePath) });
+    return completeResponse(deps, {
+      result, saved, estimatedCost: opts.estimatedCost,
+      extra: { job_id: job.id, ...(sessionId ? { session_id: sessionId } : {}), ...opts.extra },
+    });
+  } catch (err) {
+    const classified = classifyGeminiError(err);
+    await deps.registry.update(job.id, { state: "failed", error: classified })
+      .catch((e) => console.error(`[background] ${job.id} finalize failed: ${e}`));
+    return errorResult(classified.message, classified.guidance);
+  }
 }

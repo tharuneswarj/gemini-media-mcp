@@ -18,15 +18,19 @@ import type { Deps } from "../src/types.js";
 if (fs.existsSync(".env")) {
   for (const line of fs.readFileSync(".env", "utf8").split("\n")) {
     const m = line.match(/^\s*([A-Z_][A-Z0-9_]*)\s*=\s*(.*)\s*$/);
-    if (m && !process.env[m[1]]) process.env[m[1]] = m[2].replace(/^["']|["']$/g, "");
+    if (m && !process.env[m[1]]) process.env[m[1]] = m[2].trim().replace(/^["']|["']$/g, "");
   }
 }
 
 const only = process.argv[2];
 let failures = 0;
+let executed = 0;
+const sectionNames: string[] = [];
 
 async function section(name: string, fn: (deps: Deps) => Promise<void>, deps: Deps): Promise<void> {
+  sectionNames.push(name);
   if (only && only !== name) return;
+  executed++;
   const t0 = Date.now();
   try {
     await fn(deps);
@@ -56,7 +60,7 @@ async function main(): Promise<void> {
     // 1. Cheap draft generation (lite, 1K)
     const gen = await generateImageContent(d, { prompt: "A single ripe mango on a white plate, soft daylight, minimal." },
       { model: "gemini-3.1-flash-lite-image", resolution: "1K", aspectRatio: "1:1" });
-    assert(gen.success, `generate failed: ${gen.error?.message}`);
+    assert(gen.success, `generate failed: ${gen.error?.message} | RAW: ${JSON.stringify(gen.error)}`);
     const bytes = Buffer.from(gen.media[0].base64Data, "base64");
     const saved = await d.storage.saveMedia({ bytes, mimeType: gen.media[0].mimeType, kind: "image", prefix: "smoke-gen" });
     assert(fs.existsSync(saved.filePath), "generated file missing on disk");
@@ -66,14 +70,14 @@ async function main(): Promise<void> {
       prompt: "Change the plate to a dark slate board. Keep everything else identical.",
       images: [{ base64Data: gen.media[0].base64Data, mimeType: gen.media[0].mimeType }],
     }, { model: "gemini-3.1-flash-lite-image", resolution: "1K" });
-    assert(edit.success, `edit failed: ${edit.error?.message}`);
+    assert(edit.success, `edit failed: ${edit.error?.message} | RAW: ${JSON.stringify(edit.error)}`);
   }, deps);
 
   await section("refine", async (d) => {
     // Interactions API end-to-end — THE step that verifies the new surface.
     const gen = await generateImageContent(d, { prompt: "A tiny cartoon robot waving, flat colors." },
       { model: "gemini-3.1-flash-lite-image", resolution: "1K" });
-    assert(gen.success, `seed generation failed: ${gen.error?.message}`);
+    assert(gen.success, `seed generation failed: ${gen.error?.message} | RAW: ${JSON.stringify(gen.error)}`);
     const seed = await d.storage.saveMedia({
       bytes: Buffer.from(gen.media[0].base64Data, "base64"), mimeType: gen.media[0].mimeType, kind: "image", prefix: "smoke-seed",
     });
@@ -82,6 +86,10 @@ async function main(): Promise<void> {
     assert(r1.result.interactionId, "no interactionId returned — check interactions.ts normalize() against the live response shape");
   }, deps);
 
+  if (executed === 0) {
+    console.error(`No section named '${only}'. Valid sections: ${sectionNames.join(", ")}`);
+    process.exit(1);
+  }
   console.log(failures ? `\n${failures} section(s) FAILED` : "\nAll smoke sections passed.");
   process.exit(failures ? 1 : 0);
 }

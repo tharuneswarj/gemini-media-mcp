@@ -98,7 +98,14 @@ export class LocalDiskStorage implements StorageAdapter {
     try {
       return JSON.parse(fs.readFileSync(p, "utf8")) as T;
     } catch {
-      console.error(`[storage] corrupt JSON ignored: ${p}`);
+      // Quarantine the corrupt ledger so the next writeStateAtomic doesn't overwrite it forever.
+      const quarantine = `${p}.corrupt-${Date.now()}`;
+      try {
+        fs.renameSync(p, quarantine);
+        console.error(`[storage] corrupt JSON quarantined: ${p} -> ${quarantine}`);
+      } catch {
+        console.error(`[storage] corrupt JSON ignored (quarantine rename failed): ${p}`);
+      }
       return null;
     }
   }

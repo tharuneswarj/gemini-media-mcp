@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import { loadConfig, loadBrandKits, applyBrand, type BrandKit } from "../src/config.js";
 
 describe("loadConfig", () => {
@@ -37,12 +37,26 @@ describe("loadConfig", () => {
 
 describe("loadBrandKits", () => {
   const stub = (json: unknown) => ({ readRootJson: async () => json }) as never;
+  afterEach(() => vi.restoreAllMocks());
   it("returns {} when brands.json is absent or unreadable", async () => {
     expect(await loadBrandKits(stub(null))).toEqual({});
   });
   it("passes parsed kits through", async () => {
     const kits = { "tiny-leaves": { style_prefix: "Soft light." } };
     expect(await loadBrandKits(stub(kits))).toEqual(kits);
+  });
+  it("warns and drops invalid default_resolution / default_aspect_ratio, keeping the rest of the kit", async () => {
+    const warn = vi.spyOn(console, "error").mockImplementation(() => {});
+    const kits = await loadBrandKits(stub({
+      typo: { style_prefix: "Keep me.", default_resolution: "2k", default_aspect_ratio: "10:1" },
+      fine: { default_resolution: "2K", default_aspect_ratio: "4:5" },
+    }));
+    expect(kits.typo).toEqual({ style_prefix: "Keep me." });
+    expect(kits.fine).toEqual({ default_resolution: "2K", default_aspect_ratio: "4:5" });
+    const output = warn.mock.calls.map((c) => String(c[0])).join("\n");
+    expect(output).toContain("typo");
+    expect(output).toContain("default_resolution '2k'");
+    expect(output).toContain("default_aspect_ratio '10:1'");
   });
 });
 
