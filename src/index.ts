@@ -50,6 +50,7 @@ async function main(): Promise<void> {
   await server.connect(new StdioServerTransport());
   console.error("gemini-media-mcp v2 running (stdio)");
   console.error(`Media dir: ${config.mediaDir} | brand kits: ${Object.keys(brands).join(", ") || "none"}`);
+  console.error("Tools registered: 18");
 }
 
 main().catch((err) => {
