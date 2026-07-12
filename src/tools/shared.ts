@@ -1,5 +1,5 @@
 import type { Deps, GenResult, MediaKind, SavedMedia } from "../types.js";
-import { SAFE_TIMEOUT_MS } from "../constants.js";
+import { INLINE_IMAGE_MAX_BASE64_CHARS, SAFE_TIMEOUT_MS } from "../constants.js";
 import { formatCost } from "../core/cost.js";
 import { classifyGeminiError, isRetryable } from "../core/errors.js";
 
@@ -106,6 +106,20 @@ export function completeResponse(
     inlineImages?: boolean; extra?: Record<string, unknown>;
   }
 ): ToolResult {
+  const images: ContentBlock[] = [];
+  let tooLarge = false;
+  if (opts.inlineImages !== false) {
+    for (const blob of opts.result.media) {
+      if (!blob.mimeType.startsWith("image/")) continue;
+      // Same 4MB-ish cap as jobs.ts's gemini_get_job, applied to the in-memory base64 string
+      // directly (no disk stat needed here — the blob is already decoded in memory).
+      if (blob.base64Data.length > INLINE_IMAGE_MAX_BASE64_CHARS) {
+        tooLarge = true;
+        continue;
+      }
+      images.push({ type: "image", data: blob.base64Data, mimeType: blob.mimeType });
+    }
+  }
   const content: ContentBlock[] = [
     jsonBlock({
       status: "complete",
@@ -114,16 +128,11 @@ export function completeResponse(
       estimated_cost: opts.estimatedCost,
       estimated_cost_display: formatCost(opts.estimatedCost, deps.config),
       textResponse: opts.result.textResponse || undefined,
+      ...(tooLarge ? { note: "image too large to inline — open the filePath" } : {}),
       ...opts.extra,
     }),
+    ...images,
   ];
-  if (opts.inlineImages !== false) {
-    for (const blob of opts.result.media) {
-      if (blob.mimeType.startsWith("image/")) {
-        content.push({ type: "image", data: blob.base64Data, mimeType: blob.mimeType });
-      }
-    }
-  }
   return { content };
 }
 

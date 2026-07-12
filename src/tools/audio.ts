@@ -11,6 +11,7 @@ import { classifyGeminiError } from "../core/errors.js";
 import { generateMusic } from "../core/gemini/music.js";
 import { generateSpeech } from "../core/gemini/tts.js";
 import { errorResult, jsonBlock } from "./shared.js";
+import { retrying } from "./video.js";
 
 export function registerAudioTools(server: McpServer, deps: Deps): void {
   // ── gemini_generate_music ────────────────────────────────────────────────
@@ -38,8 +39,17 @@ Prompt with genre, mood, tempo, instrumentation — e.g. "warm lo-fi hip hop, 80
     void (async () => {
       try {
         await deps.registry.update(job.id, { state: "running" });
-        const r = await generateMusic(deps, params.prompt, model);
-        if (!r.success || !r.bytes) throw new Error(r.errorMessage ?? "No audio returned.");
+        // Single-turn Lyria call, no built-in retry of its own — wrap it in the same
+        // classify-and-retry-with-backoff pattern the video runners use (tools/video.ts's
+        // `retrying`) so a transient overload/quota/network failure gets retried instead of
+        // failing the job outright. generateMusic reports failure via its return value
+        // (not a throw) on "no audio returned", so re-throw here to give `retrying` an error
+        // it can classify.
+        const r = await retrying(deps, job.id, async () => {
+          const res = await generateMusic(deps, params.prompt, model);
+          if (!res.success || !res.bytes) throw new Error(res.errorMessage ?? "No audio returned.");
+          return { bytes: res.bytes, mimeType: res.mimeType, text: res.text };
+        });
         const saved = await deps.storage.saveMedia({ bytes: r.bytes, mimeType: r.mimeType ?? "audio/mpeg", kind: "audio", prefix: params.prefix ?? "music", outputDir: params.output_dir });
         await deps.storage.writeSidecar(saved.filePath, { prompt: params.prompt, model, params: {}, estimated_cost: est, created: new Date().toISOString(), job_id: job.id });
         await deps.registry.update(job.id, { state: "complete", outputs: [saved.filePath] });

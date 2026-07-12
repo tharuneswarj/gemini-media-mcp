@@ -114,11 +114,17 @@ export async function createInteraction(deps: InteractionDeps, req: InteractionR
     return normalize(raw);
   }
 
-  // REST fallback
+  // REST fallback. 120s: media generation (video/music) can legitimately run long.
+  // AbortSignal.timeout is available Node 17.3+ (target is Node 18+). Its rejection is a
+  // DOMException named "TimeoutError" whose message contains "timeout" — classifyGeminiError
+  // maps that to kind "network" (retryable), which is the desired behavior here: callers'
+  // retry loops (tools/video.ts's `retrying`, tools/audio.ts) should treat a stuck fetch the
+  // same as any other transient network failure.
   const resp = await fetch(`${REST_BASE}/interactions`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-goog-api-key": deps.apiKey },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(120_000),
   });
   if (!resp.ok) {
     throw new Error(`Interactions API HTTP ${resp.status}: ${await resp.text()}`);
@@ -126,9 +132,11 @@ export async function createInteraction(deps: InteractionDeps, req: InteractionR
   return normalize(await resp.json());
 }
 
-/** Download a Files-API/interactions output URI (requires the API key header). */
+/** Download a Files-API/interactions output URI (requires the API key header).
+ *  120s timeout: downloads can be large (video). See the createInteraction REST fallback
+ *  above for why a timeout here surfaces as a retryable "network" classified error. */
 export async function downloadFromUri(apiKey: string, uri: string): Promise<Buffer> {
-  const resp = await fetch(uri, { headers: { "x-goog-api-key": apiKey } });
+  const resp = await fetch(uri, { headers: { "x-goog-api-key": apiKey }, signal: AbortSignal.timeout(120_000) });
   if (!resp.ok) throw new Error(`Download HTTP ${resp.status}: ${await resp.text()}`);
   return Buffer.from(await resp.arrayBuffer());
 }

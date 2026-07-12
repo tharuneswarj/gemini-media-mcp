@@ -54,7 +54,7 @@ export const VIDEO_MODELS = {
 } as const;
 
 export const MUSIC_MODELS = {
-  "lyria-clip": { id: "lyria-3-clip-preview", name: "Lyria 3 Clip", description: "Music clips up to 30s." },
+  "lyria-clip": { id: "lyria-3-clip-preview", name: "Lyria 3 Clip", description: "~30s music clips." },
   "lyria-pro": { id: "lyria-3-pro-preview", name: "Lyria 3 Pro", description: "Full-length songs." },
 } as const;
 
@@ -119,5 +119,14 @@ export const VEO_POLL_INTERVAL_MS = 10_000;
 export const VEO_POLL_DEADLINE_MS = 15 * 60_000; // stop polling a Veo operation after 15min (~6min is the documented worst case)
 export const BATCH_POLL_INTERVAL_MS = 60_000;
 export const BATCH_POLL_DEADLINE_MS = 26 * 3_600_000; // stop polling a batch after 26h (target turnaround is ≤24h)
+
+// Inline media cap: MCP tool responses embed images as base64 text blocks; a raw file above
+// ~4MB becomes ~5.6M base64 chars, which risks blowing client/context limits. Above this
+// threshold, tools skip the inline image block and point the caller at the on-disk filePath
+// (or url) instead via a "note" field. Two thresholds because the two call sites have
+// different data on hand: jobs.ts stats a file already on disk (raw bytes); shared.ts's
+// completeResponse already holds an in-memory base64 string (no disk round-trip needed).
+export const INLINE_IMAGE_MAX_BYTES = 4 * 1024 * 1024; // 4MB, checked via fs.stat on the saved file
+export const INLINE_IMAGE_MAX_BASE64_CHARS = 5_600_000; // ~4MB of base64 text, checked on the in-memory blob
 
 export const DEFAULT_MEDIA_DIR = path.join(os.homedir(), "gemini-media");

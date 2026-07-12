@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Deps } from "../types.js";
-import { ASPECT_RATIOS, IMAGE_MODELS, MUSIC_MODELS, PRICING, TTS_MODEL_ID, VIDEO_MODELS } from "../constants.js";
+import { ASPECT_RATIOS, IMAGE_MODELS, MUSIC_MODELS, PRICING, TTS_MODEL_ID, VIDEO_ASPECT_RATIOS, VIDEO_MODELS } from "../constants.js";
 import { loadBrandKits } from "../config.js";
 import { jsonBlock } from "./shared.js";
 
@@ -29,7 +29,7 @@ export function registerInfoTools(server: McpServer, deps: Deps): void {
       lines.push(`- **${key}** \`${m.id}\` — ${m.description} — $${PRICING.music[m.id]}/song`);
     }
     lines.push(`- **tts** \`${TTS_MODEL_ID}\` — voiceover; ~$0.02-0.05 per few hundred words`);
-    lines.push(`\nImage aspect ratios: ${ASPECT_RATIOS.join(", ")}. Video: 16:9, 9:16.`);
+    lines.push(`\nImage aspect ratios: ${ASPECT_RATIOS.join(", ")}. Video: ${VIDEO_ASPECT_RATIOS.join(", ")}.`);
     lines.push("\n> Preview model IDs drift. On invalid_model errors check https://ai.google.dev/gemini-api/docs/models and pass the raw ID.");
     return { content: [{ type: "text", text: lines.join("\n") }] };
   });

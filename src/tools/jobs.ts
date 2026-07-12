@@ -1,7 +1,8 @@
+import { stat } from "node:fs/promises";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Deps, JobRecord } from "../types.js";
-import { IMAGE_MODELS } from "../constants.js";
+import { IMAGE_MODELS, INLINE_IMAGE_MAX_BYTES } from "../constants.js";
 import { estimateCost, formatCost } from "../core/cost.js";
 import { generateImageContent } from "../core/gemini/images.js";
 import { errorResult, jsonBlock, type ContentBlock } from "./shared.js";
@@ -32,19 +33,30 @@ export function registerJobTools(server: McpServer, deps: Deps): void {
   }, async (params) => {
     const job = deps.registry.get(params.job_id);
     if (!job) return errorResult(`Unknown job '${params.job_id}'.`, "See gemini_list_jobs for recent job ids.");
-    const content: ContentBlock[] = [jsonBlock(jobJson(deps, job))];
+    const media: ContentBlock[] = [];
+    let tooLarge = false;
     if (job.state === "complete") {
       for (const out of job.outputs.slice(0, 2)) {
-        if (/\.(png|jpe?g|webp)$/i.test(out)) {
+        if (/\.(png|jpe?g|webp|gif)$/i.test(out)) {
+          // Skip the inline block for large images (raw file > 4MB, i.e. ~5.6M base64 chars) —
+          // stat before reading so we don't pay the base64-encode cost just to discard it.
+          let size = 0;
+          try { size = (await stat(out)).size; } catch { /* fall through; readFileAsBase64 handles a missing file below */ }
+          if (size > INLINE_IMAGE_MAX_BYTES) {
+            tooLarge = true;
+            continue;
+          }
           const img = await deps.storage.readFileAsBase64(out);
-          if (img) content.push({ type: "image", data: img.base64Data, mimeType: img.mimeType });
+          if (img) media.push({ type: "image", data: img.base64Data, mimeType: img.mimeType });
         } else if (/\.(mp4|webm)$/i.test(out)) {
           const poster = extractPoster(out);
-          if (poster) content.push({ type: "image", data: poster.base64Data, mimeType: poster.mimeType });
+          if (poster) media.push({ type: "image", data: poster.base64Data, mimeType: poster.mimeType });
         }
       }
     }
-    return { content };
+    const json = jobJson(deps, job);
+    if (tooLarge) json.note = "image too large to inline — open the filePath";
+    return { content: [jsonBlock(json), ...media] };
   });
 
   // ── gemini_list_jobs ──────────────────────────────────────────────────────
@@ -84,6 +96,7 @@ deep:true additionally runs one real Lite image generation (~$0.03) as a true en
       const t0 = Date.now();
       const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?pageSize=1`, {
         headers: { "x-goog-api-key": deps.config.apiKey },
+        signal: AbortSignal.timeout(5_000),
       });
       reachable = resp.ok;
       pingMs = Date.now() - t0;

@@ -30,8 +30,10 @@ const OMNI_ID = VIDEO_MODELS.omni.id;
 const VEO_API_MODELS = new Set<string>([VIDEO_MODELS.veo.id, VIDEO_MODELS["veo-fast"].id, VIDEO_MODELS["veo-lite"].id]);
 
 /** Throwing retry helper for non-GenResult async work (start/poll/download).
- *  NOTE: attempts reset per phase — each start/poll/download call gets its own retryMaxAttempts budget. */
-async function retrying<T>(deps: Deps, jobId: string, fn: () => Promise<T>): Promise<T> {
+ *  NOTE: attempts reset per phase — each start/poll/download call gets its own retryMaxAttempts budget.
+ *  Exported so other background runners (tools/audio.ts's music job) can reuse the same
+ *  classify-and-retry-with-backoff pattern instead of duplicating it. */
+export async function retrying<T>(deps: Deps, jobId: string, fn: () => Promise<T>): Promise<T> {
   const delays = [5_000, 15_000, 45_000];
   let lastErr: unknown;
   for (let attempt = 0; attempt < Math.max(1, deps.config.retryMaxAttempts); attempt++) {
