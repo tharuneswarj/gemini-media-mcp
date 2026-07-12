@@ -36,6 +36,8 @@ export interface InteractionRequest {
 
 export interface InteractionResult {
   id: string;
+  /** "in_progress" | "requires_action" | "completed" | "failed" | "cancelled" | "incomplete" | "budget_exceeded" — lets callers distinguish failure from "returned no media". */
+  status?: string;
   text?: string;
   media: MediaBlob[]; // inline base64 outputs
   fileUris: string[]; // uri-delivered outputs (download with downloadFromUri)
@@ -77,6 +79,7 @@ function normalize(raw: unknown): InteractionResult {
     const data = field(out, "data", "data") as string | undefined;
     const mime = (field(out, "mime_type", "mimeType") as string | undefined) ?? fallbackMime;
     const uri = (field(out, "uri", "uri") ?? field(out, "file_uri", "fileUri")) as string | undefined;
+    // data and uri are mutually exclusive per response_format.delivery; if both ever appear, inline data wins.
     if (data) media.push({ base64Data: data, mimeType: mime });
     else if (uri) fileUris.push(uri);
   }
@@ -84,6 +87,7 @@ function normalize(raw: unknown): InteractionResult {
   const t = field(raw, "output_text", "outputText") ?? rec.text;
   return {
     id: String(field(raw, "id", "id") ?? ""),
+    status: typeof rec.status === "string" ? rec.status : undefined,
     text: typeof t === "string" ? t : undefined,
     media,
     fileUris,

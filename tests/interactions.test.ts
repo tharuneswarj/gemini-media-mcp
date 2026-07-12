@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { createInteraction } from "../src/core/gemini/interactions.js";
+import { createInteraction, downloadFromUri } from "../src/core/gemini/interactions.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -82,5 +82,30 @@ describe("createInteraction REST fallback", () => {
     vi.stubGlobal("fetch", vi.fn(async () => ({ ok: false, status: 429, text: async () => "RESOURCE_EXHAUSTED" })));
     await expect(createInteraction({ ai: {} as never, apiKey: "K" }, { model: "m", input: "x" }))
       .rejects.toThrow(/429[\s\S]*RESOURCE_EXHAUSTED/);
+  });
+  it("surfaces interaction status so callers can distinguish failure from empty output", async () => {
+    stubFetch({ id: "ix_f", status: "failed" });
+    const res = await createInteraction({ ai: {} as never, apiKey: "K" }, { model: "m", input: "x" });
+    expect(res.status).toBe("failed");
+    expect(res.media).toHaveLength(0);
+    expect(res.fileUris).toHaveLength(0);
+  });
+});
+
+describe("downloadFromUri", () => {
+  it("sends the api key header and round-trips bytes", async () => {
+    const bytes = new Uint8Array([1, 2, 3]);
+    const fn = vi.fn(async () => ({ ok: true, status: 200, arrayBuffer: async () => bytes.buffer }));
+    vi.stubGlobal("fetch", fn);
+    const buf = await downloadFromUri("KEY", "https://generativelanguage.googleapis.com/v1beta/files/abc:download");
+    expect(buf.equals(Buffer.from([1, 2, 3]))).toBe(true);
+    const [url, init] = fn.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("https://generativelanguage.googleapis.com/v1beta/files/abc:download");
+    expect((init.headers as Record<string, string>)["x-goog-api-key"]).toBe("KEY");
+  });
+  it("throws on non-ok responses with the status", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: false, status: 403, text: async () => "PERMISSION_DENIED" })));
+    await expect(downloadFromUri("K", "https://example.googleapis.com/x"))
+      .rejects.toThrow(/403[\s\S]*PERMISSION_DENIED/);
   });
 });

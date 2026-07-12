@@ -22,7 +22,8 @@ export async function uploadFileAndWait(
     file = await ai.files.get({ name });
   }
   if (file.state && String(file.state) === "FAILED") {
-    throw new Error(`Files API upload failed: ${name}`);
+    const upstream = file.error?.message;
+    throw new Error(`Files API upload failed: ${name}${upstream ? ` — ${upstream}` : ""}`);
   }
   return { uri: file.uri ?? "", name, mimeType: file.mimeType ?? mimeType };
 }
