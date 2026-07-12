@@ -36,8 +36,9 @@ export interface ImageCallOptions {
 }
 
 /** Internal resolution label → API wire value. Interactions image_size and generateContent's
- *  imageConfig.imageSize both use "512" (no px) — this is the single mapping point for both. */
-function toWireSize(resolution: string | undefined): string | undefined {
+ *  imageConfig.imageSize both use "512" (no px) — this is the single mapping point for both.
+ *  Exported so batch.ts (same imageConfig wire shape) can reuse it instead of duplicating. */
+export function toWireSize(resolution: string | undefined): string | undefined {
   if (!resolution) return undefined;
   return resolution === "512px" ? "512" : resolution;
 }

@@ -118,5 +118,6 @@ export const SAFE_TIMEOUT_MS = 50_000;
 export const VEO_POLL_INTERVAL_MS = 10_000;
 export const VEO_POLL_DEADLINE_MS = 15 * 60_000; // stop polling a Veo operation after 15min (~6min is the documented worst case)
 export const BATCH_POLL_INTERVAL_MS = 60_000;
+export const BATCH_POLL_DEADLINE_MS = 26 * 3_600_000; // stop polling a batch after 26h (target turnaround is ≤24h)
 
 export const DEFAULT_MEDIA_DIR = path.join(os.homedir(), "gemini-media");

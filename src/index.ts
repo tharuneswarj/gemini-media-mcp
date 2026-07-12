@@ -10,6 +10,7 @@ import { SessionStore } from "./core/sessions.js";
 import { LocalDiskStorage } from "./core/storage/local-disk.js";
 import { buildServer } from "./server.js";
 import { resumeVideoJobs } from "./tools/video.js";
+import { resumeBatchJobs } from "./tools/batch.js";
 import type { Deps } from "./types.js";
 
 /** Interactive image promises don't survive a restart; mark them failed honestly.
@@ -43,6 +44,7 @@ async function main(): Promise<void> {
 
   await reconcileJobsOnStartup(deps); // still fails orphaned image-bg jobs
   resumeVideoJobs(deps);              // re-attaches Veo pollers via remoteRef; fails orphaned Omni jobs
+  resumeBatchJobs(deps);              // re-attaches batch pollers via remoteRef (batch job name)
 
   const server = buildServer(deps);
   await server.connect(new StdioServerTransport());

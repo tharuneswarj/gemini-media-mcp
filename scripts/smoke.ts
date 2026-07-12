@@ -120,6 +120,24 @@ async function main(): Promise<void> {
     console.log(`  tts speech: ${saved.filePath} (${(r.bytes!.length / 1e3).toFixed(1)}KB)`);
   }, deps);
 
+  await section("batch", async (d) => {
+    const { submitImageBatch, getBatchStatus } = await import("../src/core/gemini/batch.js");
+    const { IMAGE_MODELS } = await import("../src/constants.js");
+    const { name } = await submitImageBatch(d.ai, IMAGE_MODELS["nano-banana-2-lite"].id, [
+      { prompt: "A single ripe mango on a white plate, soft daylight, minimal." },
+      { prompt: "A tiny cartoon robot waving, flat colors." },
+    ], "gemini-media-mcp smoke-batch");
+    assert(name, "batch submission returned no job name");
+    const status = await getBatchStatus(d.ai, name);
+    const KNOWN_STATES = new Set([
+      "JOB_STATE_UNSPECIFIED", "JOB_STATE_QUEUED", "JOB_STATE_PENDING", "JOB_STATE_RUNNING",
+      "JOB_STATE_SUCCEEDED", "JOB_STATE_FAILED", "JOB_STATE_CANCELLING", "JOB_STATE_CANCELLED",
+      "JOB_STATE_PAUSED", "JOB_STATE_EXPIRED", "JOB_STATE_UPDATING", "JOB_STATE_PARTIALLY_SUCCEEDED",
+    ]);
+    assert(KNOWN_STATES.has(status.state), `unrecognized batch state: ${status.state}`);
+    console.log(`  batch ${name}: state=${status.state} — submitted, completion handled by poller (not awaited here).`);
+  }, deps);
+
   if (executed === 0) {
     console.error(`No section named '${only}'. Valid sections: ${sectionNames.join(", ")}`);
     process.exit(1);
