@@ -89,7 +89,7 @@ export function runVeoJob(deps: Deps, job: JobRecord, start: () => Promise<{ nam
       const deadline = Date.now() + VEO_POLL_DEADLINE_MS;
       for (;;) {
         if (Date.now() > deadline) {
-          throw new Error(`Veo operation ${name} still not done after 15 minutes — giving up on this poller. The operation may still finish upstream; the job's remoteRef is retained, so restarting the server re-attaches a fresh poller.`);
+          throw new Error(`Veo operation ${name} still not done after 15 minutes — giving up on this poller. The operation may still complete upstream within Google's ~48h retention, but this job is closed; re-run the generation if needed.`);
         }
         await new Promise((r) => setTimeout(r, VEO_POLL_INTERVAL_MS));
         const status = await retrying(deps, job.id, () => getVeoOperation(deps.ai, op));
