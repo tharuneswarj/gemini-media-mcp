@@ -141,7 +141,7 @@ Restart your client after adding the server.
 |---|---|---|
 | `gemini_get_job` | Status/result of one background job (image resumes inline; video returns a poster frame) | `job_id` |
 | `gemini_list_jobs` | Recent jobs across all kinds, with the spend ledger | `state`, `limit` |
-| `gemini_status` | Health + spend dashboard: API reachability, recent failure rates, in-flight jobs, spend | `deep` (runs a real ~$0.03 probe generation) |
+| `gemini_status` | Health + spend dashboard: API reachability, recent failure rates, in-flight jobs, spend | `deep` (runs a real ~$0.03 probe generation), `confirm_cost` |
 | `gemini_list_media` | Generated images/video/audio, newest first, with sidecar prompt snippets | `type`, `output_dir`, `limit` |
 | `gemini_list_models` | All models across every modality with live pricing | — |
 | `gemini_list_references` | Reference-image folders and their counts | `references_dir` |

@@ -3,7 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Deps, JobRecord } from "../types.js";
 import { IMAGE_MODELS, INLINE_IMAGE_MAX_BYTES } from "../constants.js";
-import { estimateCost, formatCost } from "../core/cost.js";
+import { checkBudget, estimateCost, formatCost } from "../core/cost.js";
 import { generateImageContent } from "../core/gemini/images.js";
 import { errorResult, jsonBlock, type ContentBlock } from "./shared.js";
 import { extractPoster, ffmpegAvailable } from "./poster.js";
@@ -74,9 +74,9 @@ export function registerJobTools(server: McpServer, deps: Deps): void {
     return {
       content: [jsonBlock({
         jobs: jobs.map((j) => jobJson(deps, j)),
+        // Same ledger as gemini_status — same spendSummary() fields, same nested shape.
         // Labeled _utc: the registry buckets "today" by UTC day, not the caller's local day (IST is UTC+5:30).
-        spend_today_utc: formatCost(spend.todayUsd, deps.config),
-        spend_total: formatCost(spend.totalUsd, deps.config),
+        spend: { today_utc: formatCost(spend.todayUsd, deps.config), total: formatCost(spend.totalUsd, deps.config), jobs_recorded: spend.jobs },
       })],
     };
   });
@@ -85,8 +85,8 @@ export function registerJobTools(server: McpServer, deps: Deps): void {
   server.registerTool("gemini_status", {
     title: "Service Health + Spend Dashboard",
     description: `One-call dashboard: Gemini API reachability (free ping), recent failure rates from YOUR job history (detects "model overloaded" streaks), in-flight jobs, and the spend ledger (today/total).
-deep:true additionally runs one real Lite image generation (~$0.03) as a true end-to-end probe — use when generations have been failing and you want to know if Gemini recovered. Note: a stdio server cannot push "it's back online" notifications; failed jobs auto-retry with backoff instead, so re-check here or via gemini_list_jobs.`,
-    inputSchema: z.object({ deep: z.boolean().optional() }).strict(),
+deep:true additionally runs one real Lite image generation (~$0.03) as a true end-to-end probe — use when generations have been failing and you want to know if Gemini recovered. This is real spend and honors the same cost gate as generation tools: pass confirm_cost:true if $0.03 is above your confirmation threshold. Note: a stdio server cannot push "it's back online" notifications; failed jobs auto-retry with backoff instead, so re-check here or via gemini_list_jobs.`,
+    inputSchema: z.object({ deep: z.boolean().optional(), confirm_cost: z.boolean().optional().describe("Set true to approve the deep probe's real generation call if its estimate exceeds the confirmation threshold.") }).strict(),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   }, async (params) => {
     // Free reachability ping
@@ -113,6 +113,8 @@ deep:true additionally runs one real Lite image generation (~$0.03) as a true en
     if (params.deep) {
       const model = IMAGE_MODELS["nano-banana-2-lite"].id;
       const est = estimateCost({ kind: "image", model, resolution: "1K" });
+      const budget = checkBudget(est, params.confirm_cost ?? false, deps.config);
+      if (!budget.ok) return errorResult(budget.message);
       const t0 = Date.now();
       const r = await generateImageContent(deps, { prompt: "A green circle on white." }, { model, resolution: "1K" });
       deepProbe = {

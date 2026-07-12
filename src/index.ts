@@ -14,14 +14,22 @@ import { resumeBatchJobs } from "./tools/batch.js";
 import type { Deps } from "./types.js";
 
 /** Interactive image promises don't survive a restart; mark them failed honestly.
+ *  Music jobs are in-process fire-and-forget (src/tools/audio.ts) with no remote reference to
+ *  resume against either, so they get the same honest-failure treatment here.
  *  Video jobs are handled separately by resumeVideoJobs (Veo has a remote operation
- *  name to resume against; Omni does not, so orphaned Omni jobs get marked failed there instead). */
+ *  name to resume against; Omni does not, so orphaned Omni jobs get marked failed there instead).
+ *  Batch jobs are handled separately by resumeBatchJobs (the batch job name survives a restart). */
 async function reconcileJobsOnStartup(deps: Deps): Promise<void> {
   for (const job of deps.registry.incomplete()) {
     if (job.kind === "image-bg") {
       await deps.registry.update(job.id, {
         state: "failed",
         error: { kind: "unknown", message: "Server restarted while this generation was in flight.", guidance: "Re-run the generation." },
+      });
+    } else if (job.kind === "music") {
+      await deps.registry.update(job.id, {
+        state: "failed",
+        error: { kind: "unknown", message: "Server restarted while this music generation was in flight.", guidance: "Re-run the generation." },
       });
     }
   }
@@ -42,7 +50,7 @@ async function main(): Promise<void> {
   const brands = await loadBrandKits(storage);
   const deps: Deps = { config, storage, registry, sessions, ai, brands };
 
-  await reconcileJobsOnStartup(deps); // still fails orphaned image-bg jobs
+  await reconcileJobsOnStartup(deps); // fails orphaned image-bg and music jobs (no resumable reference)
   resumeVideoJobs(deps);              // re-attaches Veo pollers via remoteRef; fails orphaned Omni jobs
   resumeBatchJobs(deps);              // re-attaches batch pollers via remoteRef (batch job name)
 

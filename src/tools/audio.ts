@@ -84,6 +84,6 @@ Prompt with genre, mood, tempo, instrumentation — e.g. "warm lo-fi hip hop, 80
     if (!r.success || !r.bytes) return errorResult(r.error?.message ?? "TTS failed.", r.error?.guidance);
     const saved = await deps.storage.saveMedia({ bytes: r.bytes, mimeType: r.mimeType ?? "audio/wav", kind: "audio", prefix: params.prefix ?? "speech", outputDir: params.output_dir });
     await deps.storage.writeSidecar(saved.filePath, { prompt: params.text.slice(0, 500), model: TTS_MODEL_ID, params: { voice }, estimated_cost: est, created: new Date().toISOString() });
-    return { content: [jsonBlock({ status: "complete", file: saved.filePath, voice, estimated_cost: est, estimated_cost_display: formatCost(est, deps.config) })] };
+    return { content: [jsonBlock({ status: "complete", files: [{ filename: saved.filename, filePath: saved.filePath, url: saved.url }], voice, estimated_cost: est, estimated_cost_display: formatCost(est, deps.config) })] };
   });
 }
