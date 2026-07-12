@@ -1,0 +1,90 @@
+import type { ClassifiedError, JobKind, JobRecord, JobState } from "../../types.js";
+import type { StorageAdapter } from "../storage/types.js";
+
+const INCOMPLETE: ReadonlySet<JobState> = new Set(["pending", "running", "retrying"]);
+
+export function newId(prefix: string): string {
+  return `${prefix}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export class JobRegistry {
+  private jobs: Map<string, JobRecord>;
+
+  private constructor(private storage: StorageAdapter, jobs: JobRecord[]) {
+    this.jobs = new Map(jobs.map((j) => [j.id, j]));
+  }
+
+  static async load(storage: StorageAdapter): Promise<JobRegistry> {
+    const data = await storage.readState<JobRecord[]>("jobs.json");
+    return new JobRegistry(storage, data ?? []);
+  }
+
+  private async persist(): Promise<void> {
+    await this.storage.writeStateAtomic("jobs.json", [...this.jobs.values()]);
+  }
+
+  async create(input: { kind: JobKind; model: string; prompt: string; estimatedCost: number; meta?: Record<string, unknown> }): Promise<JobRecord> {
+    const now = new Date().toISOString();
+    const job: JobRecord = {
+      id: newId("job"),
+      kind: input.kind,
+      state: "pending",
+      model: input.model,
+      prompt: input.prompt,
+      attempts: 0,
+      estimatedCost: input.estimatedCost,
+      created: now,
+      updated: now,
+      outputs: [],
+      meta: input.meta,
+    };
+    this.jobs.set(job.id, job);
+    await this.persist();
+    return job;
+  }
+
+  async update(id: string, patch: Partial<JobRecord>): Promise<JobRecord> {
+    const job = this.jobs.get(id);
+    if (!job) throw new Error(`Job not found: ${id}`);
+    const next = { ...job, ...patch, updated: new Date().toISOString() };
+    this.jobs.set(id, next);
+    await this.persist();
+    return next;
+  }
+
+  get(id: string): JobRecord | undefined {
+    return this.jobs.get(id);
+  }
+
+  list(opts: { state?: JobState; limit?: number } = {}): JobRecord[] {
+    let all = [...this.jobs.values()].sort((a, b) => b.created.localeCompare(a.created));
+    if (opts.state) all = all.filter((j) => j.state === opts.state);
+    return all.slice(0, opts.limit ?? 50);
+  }
+
+  incomplete(): JobRecord[] {
+    return [...this.jobs.values()].filter((j) => INCOMPLETE.has(j.state));
+  }
+
+  spendSummary(): { todayUsd: number; totalUsd: number; jobs: number } {
+    const today = new Date().toISOString().slice(0, 10);
+    let todayUsd = 0;
+    let totalUsd = 0;
+    for (const j of this.jobs.values()) {
+      totalUsd += j.estimatedCost;
+      if (j.created.slice(0, 10) === today) todayUsd += j.estimatedCost;
+    }
+    return { todayUsd, totalUsd, jobs: this.jobs.size };
+  }
+
+  recentFailureStats(limit = 20): { total: number; failed: number; overloaded: number; lastError?: ClassifiedError } {
+    const recent = this.list({ limit }).filter((j) => j.state === "complete" || j.state === "failed");
+    const failed = recent.filter((j) => j.state === "failed");
+    return {
+      total: recent.length,
+      failed: failed.length,
+      overloaded: failed.filter((j) => j.error?.kind === "overloaded" || j.error?.kind === "quota").length,
+      lastError: failed[0]?.error,
+    };
+  }
+}
