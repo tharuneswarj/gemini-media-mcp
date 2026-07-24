@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { Deps } from "../types.js";
 import { ASPECT_RATIOS, IMAGE_MODELS, MUSIC_MODELS, PRICING, TTS_MODEL_ID, VIDEO_ASPECT_RATIOS, VIDEO_MODELS } from "../constants.js";
 import { loadBrandKits } from "../config.js";
+import { formatCost } from "../core/cost.js";
 import { jsonBlock } from "./shared.js";
 
 export function registerInfoTools(server: McpServer, deps: Deps): void {
@@ -16,17 +17,17 @@ export function registerInfoTools(server: McpServer, deps: Deps): void {
     const lines = ["# gemini-media-mcp models\n"];
     lines.push("## Images (per image; batch = 50% off)\n");
     for (const [key, m] of Object.entries(IMAGE_MODELS)) {
-      const tiers = Object.entries(PRICING.image[m.id] ?? {}).map(([r, p]) => `${r} $${p}`).join(" / ");
+      const tiers = Object.entries(PRICING.image[m.id] ?? {}).map(([r, p]) => `${r} ${formatCost(p, deps.config)}`).join(" / ");
       lines.push(`- **${key}** \`${m.id}\` — ${m.description} — ${tiers}`);
     }
     lines.push("\n## Video (per second of output)\n");
     for (const [key, m] of Object.entries(VIDEO_MODELS)) {
-      const tiers = Object.entries(PRICING.videoPerSecond[m.id] ?? {}).map(([r, p]) => `${r} $${p}/s`).join(" / ");
+      const tiers = Object.entries(PRICING.videoPerSecond[m.id] ?? {}).map(([r, p]) => `${r} ${formatCost(p, deps.config)}/s`).join(" / ");
       lines.push(`- **${key}** \`${m.id}\` — ${m.description} — ${tiers}`);
     }
     lines.push("\n## Audio\n");
     for (const [key, m] of Object.entries(MUSIC_MODELS)) {
-      lines.push(`- **${key}** \`${m.id}\` — ${m.description} — $${PRICING.music[m.id]}/song`);
+      lines.push(`- **${key}** \`${m.id}\` — ${m.description} — ${formatCost(PRICING.music[m.id], deps.config)}/song`);
     }
     lines.push(`- **tts** \`${TTS_MODEL_ID}\` — voiceover; ~$0.02-0.05 per few hundred words`);
     lines.push(`\nImage aspect ratios: ${ASPECT_RATIOS.join(", ")}. Video: ${VIDEO_ASPECT_RATIOS.join(", ")}.`);
@@ -94,9 +95,13 @@ export function registerInfoTools(server: McpServer, deps: Deps): void {
     for (const k of Object.keys(deps.brands)) delete deps.brands[k];
     Object.assign(deps.brands, fresh);
     if (!Object.keys(fresh).length) {
+      // brands.json can exist but parse to no kits (e.g. a hand-authored file with a JSON syntax
+      // error, or one containing only comments/whitespace) — flag that distinctly from "never created".
+      const fileExists = deps.storage.fileExistsAtRoot("brands.json");
       return { content: [jsonBlock({
         brands: {},
         setup: `Create ${deps.storage.rootDir}/brands.json — example: {"tiny-leaves": {"reference_folder": "${deps.storage.rootDir}/references/tiny-leaves", "style_prefix": "Soft natural light, earthy greens.", "default_aspect_ratio": "4:5", "default_model": "nano-banana-2", "default_resolution": "2K"}}`,
+        ...(fileExists ? { note: "brands.json exists but parsed to no kits — check for JSON syntax errors." } : {}),
       })] };
     }
     return { content: [jsonBlock({ brands: fresh, usage: "Pass brand:'<name>' on generate/edit/reference/video tools. Explicit args always win over kit defaults." })] };

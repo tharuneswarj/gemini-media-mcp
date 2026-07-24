@@ -76,7 +76,11 @@ export function registerJobTools(server: McpServer, deps: Deps): void {
         jobs: jobs.map((j) => jobJson(deps, j)),
         // Same ledger as gemini_status — same spendSummary() fields, same nested shape.
         // Labeled _utc: the registry buckets "today" by UTC day, not the caller's local day (IST is UTC+5:30).
-        spend: { today_utc: formatCost(spend.todayUsd, deps.config), total: formatCost(spend.totalUsd, deps.config), jobs_recorded: spend.jobs },
+        spend: {
+          today_utc: formatCost(spend.todayUsd, deps.config), total: formatCost(spend.totalUsd, deps.config),
+          failed_not_billed: formatCost(spend.failedUsd, deps.config), jobs_recorded: spend.jobs,
+          ...(spend.failedUsd > 0 ? { spend_note: "Failed/rejected jobs are excluded from spend (Google does not bill 400s)." } : {}),
+        },
       })],
     };
   });
@@ -137,7 +141,11 @@ deep:true additionally runs one real Lite image generation (~$0.03) as a true en
         recent_jobs: { finished: stats.total, failed: stats.failed, overload_or_quota: stats.overloaded },
         in_flight: pending.map((j) => ({ job_id: j.id, kind: j.kind, state: j.state, since: j.created })),
         // Labeled _utc: the registry buckets "today" by UTC day, not the caller's local day (IST is UTC+5:30).
-        spend: { today_utc: formatCost(spend.todayUsd, deps.config), total: formatCost(spend.totalUsd, deps.config), jobs_recorded: spend.jobs },
+        spend: {
+          today_utc: formatCost(spend.todayUsd, deps.config), total: formatCost(spend.totalUsd, deps.config),
+          failed_not_billed: formatCost(spend.failedUsd, deps.config), jobs_recorded: spend.jobs,
+          ...(spend.failedUsd > 0 ? { spend_note: "Failed/rejected jobs are excluded from spend (Google does not bill 400s)." } : {}),
+        },
         ffmpeg_poster_frames: ffmpegAvailable(),
         deep_probe: deepProbe,
       })],

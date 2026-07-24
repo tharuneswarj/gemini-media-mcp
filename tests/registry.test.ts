@@ -82,6 +82,19 @@ describe("JobRegistry", () => {
     }
     expect(reloaded.spendSummary().totalUsd).toBeCloseTo(0.1);
   });
+  it("spend ledger excludes failed jobs and reports them separately", async () => {
+    const reg = await JobRegistry.load(storage);
+    const ok = await reg.create({ kind: "image-bg", model: "m", prompt: "ok", estimatedCost: 0.05 });
+    await reg.update(ok.id, { state: "complete" });
+    const bad = await reg.create({ kind: "video-veo", model: "m", prompt: "bad", estimatedCost: 1.0 });
+    await reg.update(bad.id, { state: "failed", error: { kind: "invalid_input", message: "400", guidance: "" } });
+    const running = await reg.create({ kind: "image-bg", model: "m", prompt: "run", estimatedCost: 0.1 });
+    await reg.update(running.id, { state: "running" });
+    const s = reg.spendSummary();
+    expect(s.totalUsd).toBeCloseTo(0.15);   // complete + running, NOT the failed 1.0
+    expect(s.failedUsd).toBeCloseTo(1.0);
+    expect(s.todayUsd).toBeCloseTo(0.15);
+  });
   it("computes recent failure stats", async () => {
     const reg = await JobRegistry.load(storage);
     for (let i = 0; i < 3; i++) {

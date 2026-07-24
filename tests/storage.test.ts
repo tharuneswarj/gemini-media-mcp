@@ -83,6 +83,11 @@ describe("LocalDiskStorage", () => {
     expect(read?.base64Data).toBe(png.toString("base64"));
     expect(await storage.readFileAsBase64(path.join(dir, "nope.png"))).toBeNull();
   });
+  it("reads JSON files that have a UTF-8 BOM (hand-authored brands.json)", async () => {
+    const kits = { "tiny-leaves": { style_prefix: "Soft light." } };
+    fs.writeFileSync(path.join(dir, "brands.json"), "﻿" + JSON.stringify(kits));
+    expect(await storage.readRootJson("brands.json")).toEqual(kits);
+  });
   it("loads reference folders newest-first with a cap, and lists folders", async () => {
     const refDir = path.join(dir, "references", "mascot");
     fs.mkdirSync(refDir, { recursive: true });
