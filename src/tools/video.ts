@@ -197,7 +197,7 @@ export function registerVideoTools(server: McpServer, deps: Deps): void {
 
 MODELS & COST/SEC: omni (default, ~$0.10/s 720p, 3-10s clips, fastest+cheapest) | veo-lite ($0.05/s 720p) | veo-fast ($0.10-0.30/s, up to 4K) | veo ($0.40-0.60/s, highest quality).
 VEO-ONLY FEATURES: reference_paths (≤3 asset refs for character/product consistency), negative_prompt, resolution 1080p/4k. Combining first_frame with reference_paths on Veo may fail upstream (the API marks them mutually exclusive).
-VEO FEATURES (full 'veo' model only): last_frame (first→last interpolation; preview support may vary).
+last_frame (first→last interpolation) routes to the full 'veo' model, but Gemini's API currently returns "use case not supported" on ALL models — interpolation is upstream-unavailable right now. Use first_frame alone for image-to-video, which works everywhere.
 DURATION: veo takes an exact duration_seconds of 4|6|8 (1080p/4k require 8, default 8 if unset). omni accepts an optional 3-10s duration_seconds as a best-effort hint (upstream adherence unconfirmed) or auto-chooses within 3-10s if omitted.
 Longer sequences: generate clips and chain via gemini_extend_video (Veo) or feed clip N's final frame as clip N+1's first_frame.
 Omni generations return a session (visible via gemini_get_job) usable with gemini_edit_video.
@@ -206,7 +206,7 @@ Omni generations return a session (visible via gemini_get_job) usable with gemin
       prompt: z.string().min(1).max(4000),
       model: z.string().optional().describe("omni (default) | veo | veo-fast | veo-lite | raw ID."),
       first_frame: z.string().optional().describe("Image path used as the first frame (image-to-video)."),
-      last_frame: z.string().optional().describe("Full 'veo' model only (not veo-fast/veo-lite): image path for the final frame — interpolates first→last. Preview support may vary."),
+      last_frame: z.string().optional().describe("First→last interpolation — routed to the full 'veo' model, but currently unavailable upstream on any model (Gemini returns use-case-unsupported). Use first_frame alone for image-to-video, which works."),
       reference_paths: z.array(z.string()).max(VEO_MAX_REFERENCE_IMAGES).optional().describe("Veo: up to 3 reference images (character/product consistency). Omni: refs addressed as <IMAGE_REF_0>… in the prompt."),
       negative_prompt: z.string().optional().describe("Veo only. For omni, put negatives in the prompt itself."),
       aspect_ratio: z.enum(VIDEO_ASPECT_RATIOS).optional(),
@@ -366,7 +366,7 @@ Omni generations return a session (visible via gemini_get_job) usable with gemin
     title: "Edit Video conversationally (Omni)",
     description: `Edit a video with a text instruction via Gemini Omni — change elements, restyle, adjust audio — preserving unedited content.
 Start: video_path (a local mp4 ≤10s; >3s works best) + instruction → returns session_id.
-Continue: session_id + next instruction (no re-upload). ~$1.00/edit (10s at $0.10/s). Input uploads via the Files API (up to 120s to process); source videos ≤3s are rejected upstream. Uploading large videos can take a while — keep inputs ≤10s / small files.`,
+Continue: session_id + next instruction (no re-upload). Sessions live ~48h server-side — an older session_id returns "expired"; start fresh with video_path. ~$1.00/edit (10s at $0.10/s). Input uploads via the Files API (up to 120s to process); source videos ≤3s are rejected upstream. Uploading large videos can take a while — keep inputs ≤10s / small files.`,
     inputSchema: z.object({
       instruction: z.string().min(1).max(2000),
       video_path: z.string().optional().describe("Start a session: local mp4 to edit (4-10s)."),

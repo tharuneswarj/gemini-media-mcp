@@ -24,8 +24,14 @@ export function classifyGeminiError(err: unknown): ClassifiedError {
   const message = err instanceof Error ? err.message : String(err);
   const m = message.toLowerCase();
 
-  if (m.includes("interaction") && (m.includes("not found") || m.includes("expired"))) {
-    return { kind: "expired_session", message, guidance: "The refinement session expired upstream. Re-run with image_path to start a fresh session from the last output." };
+  // Sessions live ~48h server-side. Video edits surface expiry as "403 content expired"
+  // (no "interaction" token), so match that shape too — not just the interaction wording.
+  if (
+    (m.includes("interaction") && (m.includes("not found") || m.includes("expired"))) ||
+    m.includes("content expired") || m.includes("session expired") ||
+    (m.includes("403") && m.includes("expired"))
+  ) {
+    return { kind: "expired_session", message, guidance: "The session expired upstream (sessions last ~48h). Start a fresh session: pass image_path (gemini_refine_image) or video_path (gemini_edit_video)." };
   }
   if (
     m.includes("safety") || m.includes("prohibited") || m.includes("recitation") ||
