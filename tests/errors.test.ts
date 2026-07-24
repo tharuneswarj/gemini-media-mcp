@@ -20,6 +20,11 @@ describe("classifyGeminiError", () => {
   it("classifies expired interactions", () => {
     expect(classifyGeminiError(new Error("Interaction ix_123 not found or expired")).kind).toBe("expired_session");
   });
+  it("classifies expired video/content sessions (403 content expired, no 'interaction' token)", () => {
+    expect(classifyGeminiError(new Error("403: content expired")).kind).toBe("expired_session");
+    expect(classifyGeminiError(new Error("Session expired")).kind).toBe("expired_session");
+    expect(classifyGeminiError(new Error("got status: 403 . the requested content has expired")).kind).toBe("expired_session");
+  });
   it("classifies network failures", () => {
     expect(classifyGeminiError(new Error("fetch failed: ECONNRESET")).kind).toBe("network");
   });
