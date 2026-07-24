@@ -21,6 +21,8 @@ export interface StorageAdapter {
   writeStateAtomic(name: string, data: unknown): Promise<void>;
   /** User-authored JSON at the media root (brands.json). */
   readRootJson<T>(name: string): Promise<T | null>;
+  /** True if a file exists directly under the media root (e.g. brands.json) — used to distinguish "missing" from "present but parsed to nothing". */
+  fileExistsAtRoot(name: string): boolean;
   listMedia(opts: { outputDir?: string; type?: MediaKind | "all"; limit: number }): Promise<MediaListing[]>;
   /** Load up to maxImages from a reference folder (newest first). */
   loadReferenceImages(folderPath: string, maxImages: number): Promise<Array<{ base64Data: string; mimeType: string; filename: string }>>;

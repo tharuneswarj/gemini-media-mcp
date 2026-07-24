@@ -32,6 +32,10 @@ export class LocalDiskStorage implements StorageAdapter {
     fs.mkdirSync(dir, { recursive: true });
   }
 
+  private parseJson<T>(raw: string): T {
+    return JSON.parse(raw.replace(/^﻿/, "")) as T; // strip UTF-8 BOM (hand-authored files often have one)
+  }
+
   async saveMedia(input: SaveMediaInput): Promise<SavedMedia> {
     const dir = input.outputDir ?? path.join(this.rootDir, KIND_DIRS[input.kind]);
     this.ensure(dir);
@@ -68,7 +72,7 @@ export class LocalDiskStorage implements StorageAdapter {
     const p = this.sidecarPath(mediaFilePath);
     if (!fs.existsSync(p)) return null;
     try {
-      return JSON.parse(fs.readFileSync(p, "utf8")) as Sidecar;
+      return this.parseJson<Sidecar>(fs.readFileSync(p, "utf8"));
     } catch {
       console.error(`[storage] corrupt JSON ignored: ${p}`);
       return null;
@@ -96,7 +100,7 @@ export class LocalDiskStorage implements StorageAdapter {
     const p = this.statePath(name);
     if (!fs.existsSync(p)) return null;
     try {
-      return JSON.parse(fs.readFileSync(p, "utf8")) as T;
+      return this.parseJson<T>(fs.readFileSync(p, "utf8"));
     } catch {
       // Quarantine the corrupt ledger so the next writeStateAtomic doesn't overwrite it forever.
       const quarantine = `${p}.corrupt-${Date.now()}`;
@@ -123,11 +127,15 @@ export class LocalDiskStorage implements StorageAdapter {
     const p = path.join(this.rootDir, name);
     if (!fs.existsSync(p)) return null;
     try {
-      return JSON.parse(fs.readFileSync(p, "utf8")) as T;
+      return this.parseJson<T>(fs.readFileSync(p, "utf8"));
     } catch {
       console.error(`[storage] corrupt JSON ignored: ${p}`);
       return null;
     }
+  }
+
+  fileExistsAtRoot(name: string): boolean {
+    return fs.existsSync(path.join(this.rootDir, name));
   }
 
   async loadReferenceImages(folderPath: string, maxImages: number): Promise<Array<{ base64Data: string; mimeType: string; filename: string }>> {

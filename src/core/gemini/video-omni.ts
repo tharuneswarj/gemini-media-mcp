@@ -13,6 +13,10 @@
  *     This is NOT independently confirmed live (the smoke test doesn't exercise a specific
  *     duration) — treat `durationSeconds` as a best-effort hint; if upstream ignores or rejects
  *     it, drop the field and let Omni auto-choose (3-10s).
+ *   - Live 400 confirmed by smoke test: the Interactions API rejects `previous_interaction_id`
+ *     together with `generation_config.video_config.task` ("previous_interaction_id is not
+ *     allowed when video task is set"). On a session continuation, `generationConfig` is
+ *     omitted entirely — the prior interaction already implies the edit task.
  */
 import type { Deps, MediaBlob } from "../../types.js";
 import { VIDEO_MODELS } from "../../constants.js";
@@ -47,7 +51,8 @@ export async function generateOmniVideo(deps: Deps, p: OmniParams): Promise<Omni
     model: VIDEO_MODELS.omni.id,
     input,
     previousInteractionId: p.previousInteractionId,
-    generationConfig: { video_config: { task: p.task } },
+    // The Interactions API rejects previous_interaction_id + video_config.task together; a continuation infers the edit task from the prior interaction.
+    generationConfig: p.previousInteractionId ? undefined : { video_config: { task: p.task } },
     responseFormat: {
       type: "video",
       delivery: "uri",

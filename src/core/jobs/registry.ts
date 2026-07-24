@@ -67,15 +67,15 @@ export class JobRegistry {
     return [...this.jobs.values()].filter((j) => INCOMPLETE.has(j.state));
   }
 
-  spendSummary(): { todayUsd: number; totalUsd: number; jobs: number } {
+  spendSummary(): { todayUsd: number; totalUsd: number; failedUsd: number; jobs: number } {
     const today = new Date().toISOString().slice(0, 10);
-    let todayUsd = 0;
-    let totalUsd = 0;
+    let todayUsd = 0, totalUsd = 0, failedUsd = 0;
     for (const j of this.jobs.values()) {
+      if (j.state === "failed") { failedUsd += j.estimatedCost; continue; } // 400s/failures aren't billed — don't count them as spend
       totalUsd += j.estimatedCost;
       if (j.created.slice(0, 10) === today) todayUsd += j.estimatedCost;
     }
-    return { todayUsd, totalUsd, jobs: this.jobs.size };
+    return { todayUsd, totalUsd, failedUsd, jobs: this.jobs.size };
   }
 
   recentFailureStats(limit = 20): { total: number; failed: number; overloaded: number; lastError?: ClassifiedError } {

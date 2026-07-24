@@ -196,7 +196,8 @@ export function registerVideoTools(server: McpServer, deps: Deps): void {
     description: `Text-to-video and image-to-video. Returns a job_id immediately; the mp4 saves in the background (11s-6min). Native audio on all models.
 
 MODELS & COST/SEC: omni (default, ~$0.10/s 720p, 3-10s clips, fastest+cheapest) | veo-lite ($0.05/s 720p) | veo-fast ($0.10-0.30/s, up to 4K) | veo ($0.40-0.60/s, highest quality).
-VEO-ONLY FEATURES: last_frame (first→last interpolation), reference_paths (≤3 asset refs for character/product consistency), negative_prompt, resolution 1080p/4k. Combining first_frame with reference_paths on Veo may fail upstream (the API marks them mutually exclusive).
+VEO-ONLY FEATURES: reference_paths (≤3 asset refs for character/product consistency), negative_prompt, resolution 1080p/4k. Combining first_frame with reference_paths on Veo may fail upstream (the API marks them mutually exclusive).
+VEO FEATURES (full 'veo' model only): last_frame (first→last interpolation; preview support may vary).
 DURATION: veo takes an exact duration_seconds of 4|6|8 (1080p/4k require 8, default 8 if unset). omni accepts an optional 3-10s duration_seconds as a best-effort hint (upstream adherence unconfirmed) or auto-chooses within 3-10s if omitted.
 Longer sequences: generate clips and chain via gemini_extend_video (Veo) or feed clip N's final frame as clip N+1's first_frame.
 Omni generations return a session (visible via gemini_get_job) usable with gemini_edit_video.
@@ -205,7 +206,7 @@ Omni generations return a session (visible via gemini_get_job) usable with gemin
       prompt: z.string().min(1).max(4000),
       model: z.string().optional().describe("omni (default) | veo | veo-fast | veo-lite | raw ID."),
       first_frame: z.string().optional().describe("Image path used as the first frame (image-to-video)."),
-      last_frame: z.string().optional().describe("Veo only: image path for the final frame — generates the transition."),
+      last_frame: z.string().optional().describe("Full 'veo' model only (not veo-fast/veo-lite): image path for the final frame — interpolates first→last. Preview support may vary."),
       reference_paths: z.array(z.string()).max(VEO_MAX_REFERENCE_IMAGES).optional().describe("Veo: up to 3 reference images (character/product consistency). Omni: refs addressed as <IMAGE_REF_0>… in the prompt."),
       negative_prompt: z.string().optional().describe("Veo only. For omni, put negatives in the prompt itself."),
       aspect_ratio: z.enum(VIDEO_ASPECT_RATIOS).optional(),
@@ -242,6 +243,9 @@ Omni generations return a session (visible via gemini_get_job) usable with gemin
     }
     if (params.last_frame && !params.first_frame) {
       return errorResult("last_frame requires first_frame — Veo interpolates from the first frame to the last.", "Provide first_frame as well, or drop last_frame.");
+    }
+    if (params.last_frame && model !== VIDEO_MODELS.veo.id) {
+      return errorResult("first→last frame interpolation is only supported on model 'veo' (not veo-fast/veo-lite).", "Set model: 'veo', or drop last_frame for an image-to-video clip.");
     }
     if (isOmni && params.first_frame && params.reference_paths?.length) {
       return errorResult("Omni takes first_frame OR reference_paths, not both.", "Use first_frame for image-to-video, or reference_paths for reference-to-video (address them as <IMAGE_REF_0>… in the prompt) — or switch to a veo model.");
@@ -318,7 +322,7 @@ Omni generations return a session (visible via gemini_get_job) usable with gemin
   // ── gemini_extend_video ───────────────────────────────────────────────────
   server.registerTool("gemini_extend_video", {
     title: "Extend Video (Veo)",
-    description: `Extend a Veo-GENERATED video by 7 seconds per call (up to 20 extensions, ~148s total, 720p only). The input must be a video this server generated with a veo model within the last 2 days (Google retains the remote copy 48h) — provenance is read from the video's sidecar. Cost: 7s at the model's per-second rate (veo: $2.80 → needs confirm_cost).`,
+    description: `Extend a Veo-GENERATED video by 7 seconds per call (up to 20 extensions, ~148s total, 720p only). The input must be a video this server generated with a veo model within the last 2 days (Google retains the remote copy 48h) — provenance is read from the video's sidecar. Source must be 16:9 (extension is 16:9-only). Cost: 7s at the model's per-second rate (veo: $2.80 → needs confirm_cost).`,
     inputSchema: z.object({
       video_path: z.string().describe("Path to a Veo-generated mp4 from this server (sidecar required)."),
       prompt: z.string().min(1).max(2000).describe("What happens in the next 7 seconds."),
@@ -330,7 +334,7 @@ Omni generations return a session (visible via gemini_get_job) usable with gemin
   }, async (params) => {
     const sidecar = await deps.storage.readSidecar(params.video_path);
     if (!sidecar) return errorResult("No sidecar found next to that video.", "Only videos generated by this server can be extended (the sidecar carries the remote reference).");
-    const srcParams = sidecar.params as { remote_video?: string; resolution?: string };
+    const srcParams = sidecar.params as { remote_video?: string; resolution?: string; aspect_ratio?: string };
     const remoteUri = srcParams.remote_video;
     const model = sidecar.model;
     if (!remoteUri || !VEO_API_MODELS.has(model) || model === VIDEO_MODELS["veo-lite"].id) {
@@ -342,6 +346,9 @@ Omni generations return a session (visible via gemini_get_job) usable with gemin
     }
     if (srcParams.resolution === "1080p" || srcParams.resolution === "4k") {
       return errorResult(`Extension is 720p-only; this video was generated at ${srcParams.resolution}.`, "Generate the base video at 720p (the default) to use extension.");
+    }
+    if (srcParams.aspect_ratio && srcParams.aspect_ratio !== "16:9") {
+      return errorResult(`Veo extension only accepts a 16:9 source; this clip is ${srcParams.aspect_ratio}.`, "Generate the base video at 16:9 (aspect_ratio: \"16:9\") to extend it.");
     }
     const est = estimateCost({ kind: "video", model, resolution: "720p", durationSeconds: 7 });
     const budget = checkBudget(est, params.confirm_cost ?? false, deps.config);
