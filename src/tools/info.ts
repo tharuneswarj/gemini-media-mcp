@@ -29,7 +29,8 @@ export function registerInfoTools(server: McpServer, deps: Deps): void {
     for (const [key, m] of Object.entries(MUSIC_MODELS)) {
       lines.push(`- **${key}** \`${m.id}\` — ${m.description} — ${formatCost(PRICING.music[m.id], deps.config)}/song`);
     }
-    lines.push(`- **tts** \`${TTS_MODEL_ID}\` — voiceover; ~$0.02-0.05 per few hundred words`);
+    const ttsLo = formatCost(0.02, deps.config), ttsHi = formatCost(0.05, deps.config);
+    lines.push(`- **tts** \`${TTS_MODEL_ID}\` — voiceover; ~${ttsLo}-${ttsHi} per few hundred words`);
     lines.push(`\nImage aspect ratios: ${ASPECT_RATIOS.join(", ")}. Video: ${VIDEO_ASPECT_RATIOS.join(", ")}.`);
     lines.push("\n> Preview model IDs drift. On invalid_model errors check https://ai.google.dev/gemini-api/docs/models and pass the raw ID.");
     return { content: [{ type: "text", text: lines.join("\n") }] };
