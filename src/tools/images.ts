@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Deps, MediaBlob } from "../types.js";
-import { ASPECT_RATIOS, MAX_REFERENCE_IMAGES, resolveModel, unsupportedResolution } from "../constants.js";
+import { ASPECT_RATIOS, IMAGE_MODELS, MAX_REFERENCE_IMAGES, resolveModel, unsupportedResolution } from "../constants.js";
 import { applyBrand } from "../config.js";
 import { checkBudget, estimateCost, fitCountToBudget, formatCost } from "../core/cost.js";
 import { generateImageContent, refineImage } from "../core/gemini/images.js";
@@ -17,6 +17,7 @@ const common = {
   model: z.string().optional().describe("Model: 'nano-banana-3' (default), 'nano-banana-2-lite' (drafts, ~4s, cheapest), 'nano-banana-pro' (hero images, text rendering), 'nano-banana-2' (previous generation), or a raw model ID."),
   aspect_ratio: z.enum(ASPECT_RATIOS).optional().describe(`Aspect ratio: ${ASPECT_RATIOS.join(", ")}. E.g. '4:5' Instagram portrait, '9:16' story/reel.`),
   resolution: z.enum(RESOLUTIONS).optional().describe("Output resolution (uppercase K): 512px (nano-banana-2 only), 1K (default), 2K, 4K. nano-banana-2-lite is 1K only. Higher costs more — don't pay 4K for social-media output."),
+  background: z.enum(["auto", "transparent"]).optional().describe("'transparent' returns a PNG cutout with real transparency (nano-banana-3 only, same price). Don't mention a white or checkered background in the prompt. Repeat it on every edit that should stay transparent."),
   brand: z.string().optional().describe("Brand kit name from brands.json — merges reference folder, style prefix, and defaults. Explicit args win."),
   prefix: z.string().optional().describe("Filename prefix, e.g. 'product-hero-001'."),
   output_dir: z.string().optional().describe("Absolute directory to save into (bypasses the default images/ folder)."),
@@ -41,6 +42,14 @@ function resolutionError(model: string, merged: { resolution?: string }, explici
     return undefined;
   }
   return problem;
+}
+
+/** Transparency needs Nano Banana 3: an explicit other model is an error, a brand kit's default gives way. */
+function pickModel(merged: { model?: string }, params: { model?: string; background?: string }): { model: string; background?: "transparent" } | string {
+  if (params.background !== "transparent") return { model: resolveModel(merged.model, "image") };
+  const model = IMAGE_MODELS["nano-banana-3"].id;
+  if (params.model && resolveModel(params.model, "image") !== model) return "Transparent backgrounds need model 'nano-banana-3'. Leave model out, or drop background.";
+  return { model, background: "transparent" };
 }
 
 const VIDEO_MIME: Record<string, string> = { mp4: "video/mp4", webm: "video/webm", mov: "video/quicktime" };
@@ -81,7 +90,9 @@ Prompting: describe the scene narratively (subject, camera, lighting, mood); sta
   }, async (params) => {
     const merged = mergeBrand(deps, params, params.brand);
     if (typeof merged === "string") return errorResult(merged);
-    const model = resolveModel(merged.model, "image");
+    const picked = pickModel(merged, params);
+    if (typeof picked === "string") return errorResult(picked);
+    const { model, background } = picked;
     const badRes = resolutionError(model, merged, params.resolution);
     if (badRes) return errorResult(badRes);
     const est = estimateCost({ kind: "image", model, resolution: merged.resolution as ImageResolution | undefined });
@@ -106,13 +117,13 @@ Prompting: describe the scene narratively (subject, camera, lighting, mood); sta
       }
     }
 
-    const opts = { model, aspectRatio: merged.aspect_ratio, resolution: merged.resolution, thinkingLevel: params.thinking_level };
+    const opts = { model, aspectRatio: merged.aspect_ratio, resolution: merged.resolution, thinkingLevel: params.thinking_level, background };
     return runInteractiveImage(deps, {
       makePromise: () => generateImageContent(deps, { prompt, videoFileUri }, opts),
       prefix: merged.prefix ?? "gemini",
       outputDir: merged.output_dir,
       prompt, model, estimatedCost: est,
-      params: { aspect_ratio: merged.aspect_ratio, resolution: merged.resolution, brand: params.brand, video_path: params.video_path, ...promptNote },
+      params: { aspect_ratio: merged.aspect_ratio, resolution: merged.resolution, background, brand: params.brand, video_path: params.video_path, ...promptNote },
       extra: promptNote,
     });
   });
@@ -124,7 +135,8 @@ Prompting: describe the scene narratively (subject, camera, lighting, mood); sta
     description: `Edit existing image(s) with a text instruction: background swaps, lighting, object add/remove, style transfer, combining multiple inputs.
 
 SKETCH-OVER WORKFLOW: draw arrows/circles/notes on a copy of the image (any tool), pass the annotated image here with an instruction like "apply the annotated changes: replace the circled lamp with a plant; brighten the area marked by the arrow" — the model interprets the markup. Works because Nano Banana reads annotations as semantic instructions.
-Multiple image_paths let you combine/compose (e.g. put product from image 1 into scene of image 2). For iterative refinement chains, prefer media_refine_image (no image re-send per turn).`,
+Multiple image_paths let you combine/compose (e.g. put product from image 1 into scene of image 2). For iterative refinement chains, prefer media_refine_image (no image re-send per turn).
+Background removal: background:'transparent' with "Keep the subject exactly as it is and remove everything behind it." If the user wants to paint or draw on the image themselves, open it with media_open_editor.`,
     inputSchema: z.object({
       prompt: z.string().min(1).max(5000).describe("What to change."),
       image_paths: z.array(z.string()).max(MAX_REFERENCE_IMAGES).optional().describe("Source image path(s). First is the primary edit target."),
@@ -139,19 +151,21 @@ Multiple image_paths let you combine/compose (e.g. put product from image 1 into
     if (typeof merged === "string") return errorResult(merged);
     const images = await readImages(deps, paths);
     if (typeof images === "string") return errorResult(images);
-    const model = resolveModel(merged.model, "image");
+    const picked = pickModel(merged, params);
+    if (typeof picked === "string") return errorResult(picked);
+    const { model, background } = picked;
     const badRes = resolutionError(model, merged, params.resolution);
     if (badRes) return errorResult(badRes);
     const est = estimateCost({ kind: "image", model, resolution: merged.resolution as ImageResolution | undefined });
     const budget = checkBudget(est, params.confirm_cost ?? false, deps.config);
     if (!budget.ok) return errorResult(budget.message);
-    const opts = { model, aspectRatio: merged.aspect_ratio, resolution: merged.resolution };
+    const opts = { model, aspectRatio: merged.aspect_ratio, resolution: merged.resolution, background };
     return runInteractiveImage(deps, {
       makePromise: () => generateImageContent(deps, { prompt: merged.prompt, images }, opts),
       prefix: merged.prefix ?? "edited",
       outputDir: merged.output_dir,
       prompt: merged.prompt, model, estimatedCost: est, sourceFiles: paths,
-      params: { aspect_ratio: merged.aspect_ratio, resolution: merged.resolution, brand: params.brand, source_images: paths },
+      params: { aspect_ratio: merged.aspect_ratio, resolution: merged.resolution, background, brand: params.brand, source_images: paths },
     });
   });
 
@@ -186,19 +200,21 @@ Give 3-5 clean refs from different angles/expressions. Describe the NEW scene re
     } else {
       return errorResult("Provide reference_folder or reference_paths (or a brand with a reference_folder).");
     }
-    const model = resolveModel(merged.model, "image");
+    const picked = pickModel(merged, params);
+    if (typeof picked === "string") return errorResult(picked);
+    const { model, background } = picked;
     const badRes = resolutionError(model, merged, params.resolution);
     if (badRes) return errorResult(badRes);
     const est = estimateCost({ kind: "image", model, resolution: merged.resolution as ImageResolution | undefined });
     const budget = checkBudget(est, params.confirm_cost ?? false, deps.config);
     if (!budget.ok) return errorResult(budget.message);
-    const opts = { model, aspectRatio: merged.aspect_ratio, resolution: merged.resolution };
+    const opts = { model, aspectRatio: merged.aspect_ratio, resolution: merged.resolution, background };
     return runInteractiveImage(deps, {
       makePromise: () => generateImageContent(deps, { prompt: merged.prompt, images: refs }, opts),
       prefix: merged.prefix ?? "ref-gen",
       outputDir: merged.output_dir,
       prompt: merged.prompt, model, estimatedCost: est,
-      params: { aspect_ratio: merged.aspect_ratio, resolution: merged.resolution, brand: params.brand, references_used: refs.length },
+      params: { aspect_ratio: merged.aspect_ratio, resolution: merged.resolution, background, brand: params.brand, references_used: refs.length },
     });
   });
 
@@ -218,7 +234,9 @@ max_budget (USD) trims the count to fit — e.g. 4 lite drafts under $0.15. For 
   }, async (params) => {
     const merged = mergeBrand(deps, params, params.brand);
     if (typeof merged === "string") return errorResult(merged);
-    const model = resolveModel(merged.model, "image");
+    const picked = pickModel(merged, params);
+    if (typeof picked === "string") return errorResult(picked);
+    const { model, background } = picked;
     const badRes = resolutionError(model, merged, params.resolution);
     if (badRes) return errorResult(badRes);
     const unit = estimateCost({ kind: "image", model, resolution: merged.resolution as ImageResolution | undefined });
@@ -234,12 +252,12 @@ max_budget (USD) trims the count to fit — e.g. 4 lite drafts under $0.15. For 
     const budget = checkBudget(total, params.confirm_cost ?? false, deps.config);
     if (!budget.ok) return errorResult(budget.message);
 
-    const opts = { model, aspectRatio: merged.aspect_ratio, resolution: merged.resolution };
+    const opts = { model, aspectRatio: merged.aspect_ratio, resolution: merged.resolution, background };
     const jobIds: string[] = [];
     for (let i = 0; i < count; i++) {
       const job = await deps.registry.create({
         kind: "image-bg", model, prompt: merged.prompt, estimatedCost: unit,
-        meta: { prefix: `${merged.prefix ?? "variant"}`, variantIndex: i, outputDir: merged.output_dir },
+        meta: { prefix: `${merged.prefix ?? "variant"}`, variantIndex: i, outputDir: merged.output_dir, params: { aspect_ratio: merged.aspect_ratio, resolution: merged.resolution, background } },
       });
       jobIds.push(job.id);
       void deps.registry.update(job.id, { state: "running" }).then(() =>
@@ -248,7 +266,7 @@ max_budget (USD) trims the count to fit — e.g. 4 lite drafts under $0.15. For 
             if (result.success) {
               const saved = await saveResult(deps, result, {
                 kind: "image", prefix: merged.prefix ?? "variant", outputDir: merged.output_dir,
-                params: { aspect_ratio: merged.aspect_ratio, resolution: merged.resolution, variant: i + 1 },
+                params: { aspect_ratio: merged.aspect_ratio, resolution: merged.resolution, background, variant: i + 1 },
                 estimatedCost: unit, jobId: job.id, variantIndex: i,
               });
               await deps.registry.update(job.id, { state: "complete", outputs: saved.map((s) => s.filePath) });
@@ -294,7 +312,10 @@ If the upstream session expires, the tool automatically restarts from the last o
     // Continuation turns run on the SESSION's model (refineImage chains it regardless of the
     // model param) — price and record against that, not whatever the caller passed this turn.
     const sessionModel = params.session_id ? deps.sessions.get(params.session_id)?.model : undefined;
-    const model = sessionModel ?? resolveModel(merged.model, "image");
+    const picked = pickModel(merged, { model: sessionModel ?? params.model, background: params.background });
+    if (typeof picked === "string") return errorResult(picked);
+    const { background } = picked;
+    const model = sessionModel ?? picked.model;
     const badRes = resolutionError(model, merged, params.resolution);
     if (badRes) return errorResult(badRes);
     const est = estimateCost({ kind: "image", model, resolution: merged.resolution as ImageResolution | undefined });
@@ -305,7 +326,7 @@ If the upstream session expires, the tool automatically restarts from the last o
     await deps.registry.update(job.id, { state: "running" });
     const { result, interactionModel, startedFresh } = await refineImage(deps, {
       sessionId: params.session_id, imagePath: params.image_path,
-      instruction: merged.prompt, aspectRatio: merged.aspect_ratio, resolution: merged.resolution, model,
+      instruction: merged.prompt, aspectRatio: merged.aspect_ratio, resolution: merged.resolution, background, model,
     });
     if (!result.success) {
       await deps.registry.update(job.id, { state: "failed", error: result.error });
@@ -313,7 +334,7 @@ If the upstream session expires, the tool automatically restarts from the last o
     }
     const saved = await saveResult(deps, result, {
       kind: "image", prefix: merged.prefix ?? "refined", outputDir: merged.output_dir,
-      params: { aspect_ratio: merged.aspect_ratio, resolution: merged.resolution, refinement: true },
+      params: { aspect_ratio: merged.aspect_ratio, resolution: merged.resolution, background, refinement: true },
       estimatedCost: est, jobId: job.id,
     });
     let sessionId = params.session_id;

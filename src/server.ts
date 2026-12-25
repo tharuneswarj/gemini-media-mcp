@@ -7,9 +7,10 @@ import { registerBatchTools } from "./tools/batch.js";
 import { registerJobTools } from "./tools/jobs.js";
 import { registerInfoTools } from "./tools/info.js";
 import { registerCard } from "./tools/card.js";
+import { registerEditor } from "./tools/editor.js";
 
 export function buildServer(deps: Deps): McpServer {
-  const server = new McpServer({ name: "media-mcp", version: "3.1.0" });
+  const server = new McpServer({ name: "media-mcp", version: "3.2.0" });
   registerImageTools(server, deps);
   registerVideoTools(server, deps);
   registerAudioTools(server, deps);
@@ -17,5 +18,6 @@ export function buildServer(deps: Deps): McpServer {
   registerJobTools(server, deps);
   registerInfoTools(server, deps);
   registerCard(server, deps);
+  registerEditor(server, deps);
   return server;
 }

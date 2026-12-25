@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.2.0 — 2026-12-25
+
+### Added
+- Image editor: Edit on an image card opens it in full screen. Paint over an area or sketch on the image, say what to change, pick a new shape or size, or remove the background, then go again on the result. Earlier versions stay one click away. Apply shows its price and starts the edit directly; it is the only card button that spends.
+- `media_open_editor` opens any local PNG, JPEG or WebP in the editor, for free.
+- `background: "transparent"` on the image tools returns a PNG with real transparency, for new images and for cutting the subject out of an existing one. Nano Banana 3 only, at the normal price.
+
 ## 3.1.0 — 2026-12-25
 
 ### Added

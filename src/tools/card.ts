@@ -4,19 +4,20 @@
  *
  * The card finds its jobs from the job_id / job_ids in the tool result's JSON, then reads
  * everything through the two app-only tools below. It never starts paid work itself: its
- * buttons write a message with the price in it, and Claude makes the call.
+ * buttons write a message with the price in it, and Claude makes the call. The one exception is
+ * Apply in the image editor (editor.ts).
  */
 import { readFile } from "node:fs/promises";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Deps, JobRecord } from "../types.js";
-import { IMAGE_MODELS, MUSIC_MODELS, OMNI_MAX_TOTAL_SECONDS, TTS_MODEL_ID, VIDEO_MODELS, type ImageResolution, type VideoResolution } from "../constants.js";
+import { ASPECT_RATIOS, IMAGE_MODELS, MUSIC_MODELS, OMNI_MAX_TOTAL_SECONDS, TTS_MODEL_ID, VIDEO_MODELS, type ImageResolution, type VideoResolution } from "../constants.js";
 import { estimateCost, formatCost } from "../core/cost.js";
 import { errorResult } from "./shared.js";
 
 const CARD_URI = "ui://media-mcp/card.html";
 const CARD_HTML = new URL("../ui/card.html", import.meta.url);
-const APP_ONLY = { ui: { resourceUri: CARD_URI, visibility: ["app"] } };
+export const APP_ONLY = { ui: { resourceUri: CARD_URI, visibility: ["app"] } };
 
 /** Spread into a tool's config to show its result in the card. */
 export const CARD_META = { ui: { resourceUri: CARD_URI } };
@@ -25,6 +26,7 @@ const MODEL_NAMES = new Map<string, string>([
   ...[IMAGE_MODELS, VIDEO_MODELS, MUSIC_MODELS].flatMap((r) => Object.values(r)).map((m) => [m.id, m.name] as const),
   [TTS_MODEL_ID, "Gemini 3.8 TTS"],
 ]);
+export const EDITOR_SIZES = ["1K", "2K", "4K"] as const;
 const VARIANT_COUNT = 3;
 const MAX_CHUNK = 512 * 1024;
 
@@ -43,6 +45,8 @@ export interface CardJob {
   extend?: CardAction[];
   variants?: CardAction;
   edit?: { context: string; hint: string };
+  /** Images only: what the full-screen editor needs. */
+  editor?: { prices: Record<(typeof EDITOR_SIZES)[number], string>; shapes: readonly string[] };
 }
 
 type Params = {
@@ -65,7 +69,7 @@ export async function describeJob(deps: Deps, job: JobRecord): Promise<CardJob> 
     job_id: job.id, state: job.state, kind, files,
     prompt: job.prompt.length > 200 ? `${job.prompt.slice(0, 200)}…` : job.prompt,
     details: [seconds && `${seconds}s`, p.resolution, p.aspect_ratio, p.voice, MODEL_NAMES.get(job.model) ?? job.model].filter(Boolean).join(" · "),
-    cost: cost(job.estimatedCost),
+    cost: job.kind === "opened" ? "" : cost(job.estimatedCost),
     error: job.state === "failed" ? [job.error?.message, job.error?.guidance].filter(Boolean).join(" ") || "Generation failed."
       : job.state === "complete" && !first ? "The file has been moved or deleted." : undefined,
   };
@@ -85,7 +89,9 @@ export async function describeJob(deps: Deps, job: JobRecord): Promise<CardJob> 
       hint: `Now type the change in the chat. An edit costs about ${price(p.total_seconds, "720p")}.`,
     };
   } else if (kind === "image") {
-    const unit = estimateCost({ kind: "image", model: job.model, resolution: p.resolution as ImageResolution | undefined });
+    const price = (size: ImageResolution) => cost(estimateCost({ kind: "image", model: IMAGE_MODELS["nano-banana-3"].id, resolution: size }));
+    card.editor = { prices: { "1K": price("1K"), "2K": price("2K"), "4K": price("4K") }, shapes: ASPECT_RATIOS };
+    const unit = estimateCost({ kind: "image", model: job.model || IMAGE_MODELS["nano-banana-3"].id, resolution: p.resolution as ImageResolution | undefined });
     card.edit = {
       context: `The user picked this image in the result card. Their next message describes the change they want. Use media_edit_image with image_path: ${first.filePath}`,
       hint: `Now type the change in the chat. An edit costs about ${cost(unit)}.`,

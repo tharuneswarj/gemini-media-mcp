@@ -24,3 +24,25 @@ button:disabled { opacity: .5; cursor: default; }
 button.expand { margin-left: auto; }
 .note { color: var(--color-text-secondary, light-dark(#3d3d3a, #c2c0b6)); }
 .error { color: var(--color-text-danger, light-dark(#7f2c28, #ee8884)); }
+[hidden] { display: none !important; }
+.media img, .stage canvas { background: repeating-conic-gradient(light-dark(#d8d8d4, #55554f) 0 25%, light-dark(#fff, #3a3a36) 0 50%) 0 0 / 20px 20px; }
+.editor { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 12px; height: 100%; min-height: 480px; padding: 12px; }
+body.fullscreen { height: 100vh; }
+.bar, .versions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.versions { margin-left: auto; }
+.stage { display: grid; place-items: center; overflow: hidden; min-height: 160px; }
+.stage canvas { display: block; touch-action: none; cursor: crosshair; border-radius: var(--border-radius-sm, 6px); }
+.stage.busy canvas { cursor: progress; animation: pulse 1.8s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .stage.busy canvas { animation: none; opacity: .7; } }
+.panel { display: grid; gap: 10px; width: 100%; max-width: 860px; margin: 0 auto; }
+button[aria-pressed="true"] { background: var(--color-background-inverse, light-dark(#141413, #faf9f5)); color: var(--color-text-inverse, light-dark(#fff, #141413)); }
+button.primary { margin-left: auto; background: var(--color-background-inverse, light-dark(#141413, #faf9f5)); color: var(--color-text-inverse, light-dark(#fff, #141413)); }
+textarea, select { font: inherit; font-size: 16px; color: inherit; background: var(--color-background-primary, light-dark(#fff, #30302e)); border: 1px solid var(--color-border-secondary, light-dark(#1f1e1d4d, #dedcd14d)); border-radius: var(--border-radius-md, 8px); }
+textarea { width: 100%; padding: 10px 12px; resize: none; }
+select { min-height: 44px; padding: 0 8px; }
+textarea:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--color-ring-primary, currentColor); outline-offset: 2px; }
+.choice, .check { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+.check input { width: 20px; height: 20px; }
+input[type="range"] { flex: 1 1 100px; max-width: 200px; min-height: 44px; }
+input, select { accent-color: currentColor; }
+.status:empty { display: none; }

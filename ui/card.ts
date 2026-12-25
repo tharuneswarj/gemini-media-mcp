@@ -1,59 +1,15 @@
 /** The result card. Reads jobs through the server's app-only tools; never starts paid work itself. */
-import { App, applyDocumentTheme, applyHostStyleVariables, type McpUiHostContext } from "@modelcontextprotocol/ext-apps";
+import { applyDocumentTheme, applyHostStyleVariables, type McpUiHostContext } from "@modelcontextprotocol/ext-apps";
 import type { CardAction, CardFile, CardJob } from "../src/tools/card.js";
+import { openEditor } from "./editor.js";
+import { app, button, el, finished, load, MAX_POLL_FAILURES, megabytes, pause, POLL_MS, readJobs } from "./shared.js";
 
-const POLL_MS = 4_000;
-const MAX_POLL_FAILURES = 5;
-const CHUNKS = [500 * 1024, 90 * 1024]; // some hosts cap a tool result near 150,000 characters
 const ASK_BEFORE_BYTES = 40 * 1024 * 1024;
 
 const root = document.getElementById("root") as HTMLElement;
-const app = new App({ name: "media-card", version: "1.0.0" }, { availableDisplayModes: ["inline", "fullscreen"] });
-const loaded = new Map<string, Promise<Blob>>();
 const shown = new Map<string, string>(); // job id → last drawn state, so a poll doesn't restart playback
 let generation = 0;
-
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text = ""): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text) node.textContent = text;
-  return node;
-}
-
-function button(label: string, onClick: () => void): HTMLButtonElement {
-  const b = el("button", "", label);
-  b.type = "button";
-  b.addEventListener("click", onClick);
-  return b;
-}
-
-const megabytes = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(bytes < 10_485_760 ? 1 : 0)} MB`;
-
-async function readChunks(jobId: string, index: number, file: CardFile, chunk: number, onProgress: (share: number) => void): Promise<Blob> {
-  const parts: Uint8Array<ArrayBuffer>[] = [];
-  let offset = 0;
-  while (offset < file.size) {
-    const r = await app.callServerTool({ name: "media_card_file", arguments: { job_id: jobId, index, offset, length: chunk } });
-    const data = (r.structuredContent as { data?: string } | undefined)?.data;
-    if (r.isError || !data) throw new Error("The file could not be read.");
-    const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
-    parts.push(bytes);
-    offset += bytes.length;
-    onProgress(offset / file.size);
-  }
-  return new Blob(parts, { type: file.mimeType });
-}
-
-function load(jobId: string, index: number, file: CardFile, onProgress: (share: number) => void): Promise<Blob> {
-  const key = `${jobId}/${index}`;
-  let blob = loaded.get(key);
-  if (!blob) {
-    blob = readChunks(jobId, index, file, CHUNKS[0], onProgress).catch(() => readChunks(jobId, index, file, CHUNKS[1], onProgress));
-    blob.catch(() => loaded.delete(key));
-    loaded.set(key, blob);
-  }
-  return blob;
-}
+let following: string[] = [];
 
 const asDataUrl = (blob: Blob) => new Promise<string>((resolve, reject) => {
   const reader = new FileReader();
@@ -116,12 +72,15 @@ function actions(job: CardJob): HTMLElement[] {
     }));
     const variants = job.variants;
     if (variants) row.append(button(variants.label, () => void ask(variants)));
-    const edit = job.edit;
-    if (edit) row.append(button("Edit", async () => {
+    const { edit, editor } = job;
+    const canExpand = app.getHostContext()?.availableDisplayModes?.includes("fullscreen");
+    // Images edit in full screen. Without it, the change is typed in the chat, as for videos.
+    if (editor && canExpand) row.append(button("Edit", () => void startEditing(job)));
+    else if (edit) row.append(button("Edit", async () => {
       const ok = await app.updateModelContext({ content: [{ type: "text", text: edit.context }] }).then((r) => !(r as { isError?: boolean }).isError, () => false);
       note.textContent = ok ? edit.hint : "Tell Claude in the chat what to change.";
     }));
-    if (job.kind !== "audio" && !root.classList.contains("many") && app.getHostContext()?.availableDisplayModes?.includes("fullscreen")) {
+    if (job.kind === "video" && !root.classList.contains("many") && canExpand) {
       const expand = button("Expand", async () => {
         const full = app.getHostContext()?.displayMode === "fullscreen";
         await app.requestDisplayMode({ mode: full ? "inline" : "fullscreen" }).catch(() => undefined);
@@ -147,7 +106,7 @@ function draw(job: CardJob): HTMLElement {
   card.append(el("p", "prompt", job.prompt));
   const meta = el("p", "meta");
   meta.append(el("span", "", job.details));
-  if (job.state !== "failed") meta.append(el("b", "", `About ${job.cost}`));
+  if (job.state !== "failed" && job.cost) meta.append(el("b", "", `About ${job.cost}`));
   card.append(meta);
   if (job.files.length) card.append(...actions(job));
   return card;
@@ -170,25 +129,33 @@ function message(text: string, className = "note"): void {
   root.replaceChildren(el("p", className, text));
 }
 
+/** Edits replace the image they started from in the card. */
+async function startEditing(job: CardJob): Promise<void> {
+  const ids = [...following];
+  root.hidden = true;
+  const latest = await openEditor(job);
+  root.hidden = false;
+  if (latest !== job.job_id) void follow(ids.map((id) => (id === job.job_id ? latest : id)));
+}
+
 async function follow(jobIds: string[]): Promise<void> {
+  following = jobIds;
   const mine = ++generation;
   shown.clear();
   let failures = 0;
   while (mine === generation) {
     try {
-      const r = await app.callServerTool({ name: "media_card_state", arguments: { job_ids: jobIds } });
-      const jobs = (r.structuredContent as { jobs?: CardJob[] } | undefined)?.jobs;
-      if (r.isError || !jobs) throw new Error("no state");
+      const jobs = await readJobs(jobIds);
       if (mine !== generation) return;
       failures = 0;
       if (!jobs.length) return message("This result is no longer in the media server's history.");
       if (!shown.size) root.replaceChildren();
       render(jobs);
-      if (jobs.every((j) => j.state === "complete" || j.state === "failed")) return;
+      if (jobs.every(finished)) return;
     } catch {
       if (++failures >= MAX_POLL_FAILURES) return message("Can't reach the media server. The file still saves to your media folder.", "error");
     }
-    await new Promise((r) => setTimeout(r, POLL_MS));
+    await pause(POLL_MS);
   }
 }
 
@@ -207,7 +174,10 @@ app.ontoolresult = (result) => {
 function applyContext(ctx: McpUiHostContext): void {
   if (ctx.theme) applyDocumentTheme(ctx.theme);
   if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
-  if (ctx.displayMode) document.body.classList.toggle("fullscreen", ctx.displayMode === "fullscreen");
+  if (ctx.displayMode) {
+    document.body.classList.toggle("fullscreen", ctx.displayMode === "fullscreen");
+    document.dispatchEvent(new Event("displaymode")); // the host can leave full screen without our button
+  }
   const s = ctx.safeAreaInsets;
   if (s) document.body.style.padding = `${s.top}px ${s.right}px ${s.bottom}px ${s.left}px`;
 }

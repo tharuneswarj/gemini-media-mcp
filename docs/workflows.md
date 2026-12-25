@@ -40,6 +40,8 @@ Reference-image generation is how you keep a mascot, character, or product on-mo
 
 ## 2. Sketch-over editing
 
+In a client that shows the result card, press Edit on the image, or call `media_open_editor` for any other file, and draw there. Elsewhere:
+
 Draw on a copy of an image — arrows, circles, text notes — using any tool (Preview, Paint, Excalidraw over a screenshot, a stylus app). `media_edit_image` reads the markup as semantic instructions, not as pixels to preserve.
 
 1. Duplicate the source image, annotate the copy (e.g. circle a lamp, draw an arrow to a wall, write "make this blue" near a shirt).

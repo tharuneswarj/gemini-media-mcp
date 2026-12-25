@@ -2,16 +2,18 @@
 
 A media studio in your MCP client, running on Google's Gemini models — images, video, music, and speech — with a persistent job system so nothing is ever lost, and cost guardrails so an agent can't surprise you with the bill.
 
-Formerly `gemini-media-mcp`. It started as an image-only server whose hook was timeout-safe generation: Gemini image calls routinely take 60–90s, and most MCP clients time out at 60s. It keeps that guarantee across video (Gemini Omni), music (Lyria), speech, half-price batches, multi-turn refinement, brand kits, and a job registry that survives a restart. 18 tools total.
+Formerly `gemini-media-mcp`. It started as an image-only server whose hook was timeout-safe generation: Gemini image calls routinely take 60–90s, and most MCP clients time out at 60s. It keeps that guarantee across video (Gemini Omni), music (Lyria), speech, half-price batches, multi-turn refinement, brand kits, and a job registry that survives a restart. 19 tools total.
 
 ## Features
 
-- **18 tools** across images, video, music, speech, batch, jobs, and info
+- **19 tools** across images, video, music, speech, batch, jobs, and info
 - **Result card** — in hosts with MCP Apps (such as Claude), results show in the chat as an image or a player, with the cost and priced buttons to extend, make variants or edit
 - **Timeout-safe images, always-async video** — image calls race a 50s window and fall back to a background job; video/music/batch are async from the start (jobs can take 11s to 26h) and always resumable
 - **Persistent job registry** (`.state/jobs.json`) — survives a restart: batch jobs re-attach their pollers using the remote job name; interrupted image and video jobs are marked failed honestly instead of vanishing
 - **Auto-retry with backoff** on overload/quota/network errors (default 3 attempts, configurable). Video, music and speech requests that lose their connection midway are not resent, since Google may already have billed them
 - **Cost system** — every generating call returns an `estimated_cost`; calls above a threshold (default $1.00) require `confirm_cost: true`; `max_budget` trims variant/batch counts to fit; a spend ledger is queryable via `media_status` / `media_list_jobs`; optional INR display
+- **Image editor** — Edit on an image card opens it in full screen: paint an area or sketch the change, reshape it, remove the background, and repeat on the result. `media_open_editor` opens any local image there
+- **Transparent PNGs** — `background: "transparent"` for new images or background removal
 - **Multi-turn refinement sessions** (`media_refine_image`) — iterate on an image across turns without re-sending it each time
 - **Sketch-over editing** — annotate a copy of an image (arrows, circles, notes) and `media_edit_image` interprets the markup as instructions
 - **Reference-image consistency** — up to 14 reference images keep a character, mascot, or product on-model across scenes
@@ -113,6 +115,9 @@ Restart your client after adding the server.
 | `media_generate_with_references` | Generate keeping a character/mascot/product consistent across scenes | `prompt`, `reference_folder` or `reference_paths`, `max_references` (1–14, default 5), `model`, `aspect_ratio`, `resolution`, `brand`, `prefix`, `output_dir`, `confirm_cost` |
 | `media_generate_variants` | 2–4 parallel takes of the same prompt, all background | `prompt`, `count` (2–4, default 3), `max_budget`, `model`, `aspect_ratio`, `resolution`, `brand`, `prefix`, `output_dir`, `confirm_cost` |
 | `media_refine_image` | Multi-turn refinement session without re-sending the image each turn | `instruction`, `session_id` or `image_path` (start), `model`, `aspect_ratio`, `resolution`, `brand`, `prefix`, `output_dir`, `confirm_cost` |
+| `media_open_editor` | Show a local image in the card, ready to paint on and correct by hand (free) | `image_path` |
+
+Every image tool above that generates also takes `background: "transparent"` (Nano Banana 3 only).
 
 ### Video
 
