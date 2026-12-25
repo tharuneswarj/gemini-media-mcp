@@ -1,5 +1,5 @@
 /**
- * gemini-media-mcp — prompt enhancer.
+ * media-mcp — prompt enhancer.
  *
  * Expands terse prompts into richer generation prompts via a cheap text model
  * (ENHANCER_MODEL_ID, gemini-3.1-flash-lite). FAIL-OPEN is the contract: any

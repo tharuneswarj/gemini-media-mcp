@@ -89,7 +89,7 @@ async function main(): Promise<void> {
   await section("video-omni", async (d) => {
     const { generateOmniVideo } = await import("../src/core/gemini/video-omni.js");
     const { downloadFromUri } = await import("../src/core/gemini/interactions.js");
-    const r = await generateOmniVideo(d, { prompt: "A paper boat drifting on a puddle, gentle rain, close-up.", task: "text_to_video", aspectRatio: "16:9" });
+    const r = await generateOmniVideo(d, { prompt: "A paper boat drifting on a puddle, gentle rain, close-up.", task: "text_to_video", aspectRatio: "16:9", resolution: "360p", durationSeconds: 3 });
     assert(r.interactionId || r.media.length || r.fileUris.length, "omni returned nothing");
     const bytes = r.media[0]
       ? Buffer.from(r.media[0].base64Data, "base64")
@@ -127,7 +127,7 @@ async function main(): Promise<void> {
     const { name } = await submitImageBatch(d.ai, IMAGE_MODELS["nano-banana-2-lite"].id, [
       { prompt: "A single ripe mango on a white plate, soft daylight, minimal." },
       { prompt: "A tiny cartoon robot waving, flat colors." },
-    ], "gemini-media-mcp smoke-batch");
+    ], "media-mcp smoke-batch");
     assert(name, "batch submission returned no job name");
     const status = await getBatchStatus(d.ai, name);
     const KNOWN_STATES = new Set<string>(Object.values(JobState));

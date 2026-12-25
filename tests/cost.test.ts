@@ -17,8 +17,8 @@ describe("estimateCost", () => {
     expect(estimateCost({ kind: "image", model: "mystery-model", resolution: "1K" })).toBe(0);
   });
   it("prices video per second", () => {
-    expect(estimateCost({ kind: "video", model: "veo-3.1-generate-preview", resolution: "4k", durationSeconds: 8 })).toBeCloseTo(4.8);
-    expect(estimateCost({ kind: "video", model: "gemini-omni-flash-preview", resolution: "720p", durationSeconds: 10 })).toBeCloseTo(1.0);
+    expect(estimateCost({ kind: "video", model: "gemini-omni-1.2-flash", resolution: "4k", durationSeconds: 8 })).toBeCloseTo(1.672);
+    expect(estimateCost({ kind: "video", model: "gemini-omni-1.2-flash", resolution: "720p", durationSeconds: 10 })).toBeCloseTo(0.7);
   });
   it("prices music per song and tts by heuristic", () => {
     expect(estimateCost({ kind: "music", model: "lyria-3-clip-preview" })).toBeCloseTo(0.04);

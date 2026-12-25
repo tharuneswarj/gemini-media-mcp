@@ -1,5 +1,5 @@
 /**
- * gemini-media-mcp — audio tools: music generation (Lyria 3, background job) + speech (TTS, synchronous).
+ * media-mcp — audio tools: music generation (Lyria 3, background job) + speech (TTS, synchronous).
  * See src/core/gemini/music.ts and src/core/gemini/tts.ts for the DOC-CHECK notes behind each surface.
  */
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -14,14 +14,14 @@ import { errorResult, jsonBlock } from "./shared.js";
 import { retrying } from "./video.js";
 
 export function registerAudioTools(server: McpServer, deps: Deps): void {
-  // ── gemini_generate_music ────────────────────────────────────────────────
-  server.registerTool("gemini_generate_music", {
-    title: "Generate Music (Lyria 3)",
-    description: `Generate music from a text prompt. 'lyria-clip' (default): always a 30s clip, $0.04 — reel/short background music. 'lyria-pro': full-length songs (~2min), $0.08. 44.1kHz stereo output.
-Prompt with genre, mood, tempo, instrumentation — e.g. "warm lo-fi hip hop, 80 BPM, vinyl crackle, mellow Rhodes chords, soft rain ambience". Single-turn only (no iterative refinement). Runs as a background job; poll gemini_get_job.`,
+  // ── media_generate_music ────────────────────────────────────────────────
+  server.registerTool("media_generate_music", {
+    title: "Generate Music (Lyria)",
+    description: `Generate music from a text prompt. 'lyria-clip' (default): always a 30s clip, $0.04 — reel/short background music. 'lyria-4': full-length songs, $0.10. 'lyria-pro': previous generation full-length songs, $0.08. 44.1kHz stereo output.
+Prompt with genre, mood, tempo, instrumentation — e.g. "warm lo-fi hip hop, 80 BPM, vinyl crackle, mellow Rhodes chords, soft rain ambience". Single-turn only (no iterative refinement). Runs as a background job; poll media_get_job.`,
     inputSchema: z.object({
       prompt: z.string().min(1).max(2000),
-      model: z.string().optional().describe("lyria-clip (default) | lyria-pro"),
+      model: z.string().optional().describe("lyria-clip (default) | lyria-4 | lyria-pro"),
       prefix: z.string().optional(),
       output_dir: z.string().optional(),
       confirm_cost: z.boolean().optional().describe("Set true to approve calls whose estimate exceeds the confirmation threshold."),
@@ -60,15 +60,16 @@ Prompt with genre, mood, tempo, instrumentation — e.g. "warm lo-fi hip hop, 80
         console.error(`[background] ${job.id} failed: ${classified.message}`);
       }
     })().catch((e) => console.error(`[background] ${job.id} runner crashed: ${e}`));
-    return { content: [jsonBlock({ status: "generating", job_id: job.id, estimated_cost: est, estimated_cost_display: formatCost(est, deps.config), tip: "Poll gemini_get_job." })] };
+    return { content: [jsonBlock({ status: "generating", job_id: job.id, estimated_cost: est, estimated_cost_display: formatCost(est, deps.config), tip: "Poll media_get_job." })] };
   });
 
-  // ── gemini_generate_speech ───────────────────────────────────────────────
-  server.registerTool("gemini_generate_speech", {
+  // ── media_generate_speech ───────────────────────────────────────────────
+  server.registerTool("media_generate_speech", {
     title: "Generate Speech (TTS)",
-    description: `Text-to-speech voiceover via ${TTS_MODEL_ID}. Saves a .wav. Steer delivery with bracketed style cues in the text, e.g. "[warm, conversational] Welcome back...". Voices: Zephyr, Puck, Charon, Kore (default, firm), Fenrir (excitable), Leda (youthful), Orus, Aoede (breezy), Callirrhoe, Autonoe, Enceladus, Iapetus, Umbriel, Algieba, Despina, Erinome, Algenib, Rasalgethi, Laomedeia, Achernar, Alnilam, Schedar, Gacrux, Pulcherrima, Achird, Zubenelgenubi, Vindemiatrix, Sadachbia, Sadaltager, Sulafat. Cost ≈ $0.02-0.05 per few hundred words (estimate returned). Synchronous — returns the saved file directly.`,
+    description: `Text-to-speech voiceover via ${TTS_MODEL_ID}. Saves a .wav. The text is read verbatim, so put delivery in style (e.g. "warm, conversational"), not in the text. Momentary sounds go inline in angle brackets: <laugh>, <sigh>, <short pause>. Voices: Zephyr, Puck, Charon, Kore (default, firm), Fenrir (excitable), Leda (youthful), Orus, Aoede (breezy), Callirrhoe, Autonoe, Enceladus, Iapetus, Umbriel, Algieba, Despina, Erinome, Algenib, Rasalgethi, Laomedeia, Achernar, Alnilam, Schedar, Gacrux, Pulcherrima, Achird, Zubenelgenubi, Vindemiatrix, Sadachbia, Sadaltager, Sulafat. Cost ≈ $0.02-0.05 per few hundred words (estimate returned). Synchronous — returns the saved file directly.`,
     inputSchema: z.object({
-      text: z.string().min(1).max(2000).describe("What to say. Bracketed style cues allowed. Longer texts: split into multiple calls — cap revisited once live latency is measured."),
+      text: z.string().min(1).max(2000).describe("What to say, verbatim. Longer texts: split into multiple calls — cap revisited once live latency is measured."),
+      style: z.string().max(500).optional().describe("How to say it, e.g. 'warm, conversational' or 'whispering'."),
       voice: z.string().optional().describe("Prebuilt voice name (default Kore)."),
       prefix: z.string().optional(),
       output_dir: z.string().optional(),
@@ -80,10 +81,10 @@ Prompt with genre, mood, tempo, instrumentation — e.g. "warm lo-fi hip hop, 80
     const est = estimateCost({ kind: "tts", textChars: params.text.length });
     const budget = checkBudget(est, params.confirm_cost ?? false, deps.config);
     if (!budget.ok) return errorResult(budget.message);
-    const r = await generateSpeech(deps, params.text, voice);
+    const r = await generateSpeech(deps, params.text, voice, params.style);
     if (!r.success || !r.bytes) return errorResult(r.error?.message ?? "TTS failed.", r.error?.guidance);
     const saved = await deps.storage.saveMedia({ bytes: r.bytes, mimeType: r.mimeType ?? "audio/wav", kind: "audio", prefix: params.prefix ?? "speech", outputDir: params.output_dir });
-    await deps.storage.writeSidecar(saved.filePath, { prompt: params.text.slice(0, 500), model: TTS_MODEL_ID, params: { voice }, estimated_cost: est, created: new Date().toISOString() });
+    await deps.storage.writeSidecar(saved.filePath, { prompt: params.text.slice(0, 500), model: TTS_MODEL_ID, params: { voice, style: params.style }, estimated_cost: est, created: new Date().toISOString() });
     return { content: [jsonBlock({ status: "complete", files: [{ filename: saved.filename, filePath: saved.filePath, url: saved.url }], voice, estimated_cost: est, estimated_cost_display: formatCost(est, deps.config) })] };
   });
 }

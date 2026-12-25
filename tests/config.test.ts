@@ -7,7 +7,7 @@ describe("loadConfig", () => {
   });
   it("applies defaults", () => {
     const c = loadConfig({ GEMINI_API_KEY: "k" });
-    expect(c.mediaDir).toContain("gemini-media");
+    expect(c.mediaDir).toContain("media");
     expect(c.costConfirmThresholdUsd).toBe(1.0);
     expect(c.inrRate).toBeNull();
     expect(c.retryMaxAttempts).toBe(3);

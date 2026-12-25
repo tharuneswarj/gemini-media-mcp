@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Deps, MediaBlob } from "../types.js";
-import { ASPECT_RATIOS, MAX_REFERENCE_IMAGES, resolveModel } from "../constants.js";
+import { ASPECT_RATIOS, MAX_REFERENCE_IMAGES, resolveModel, unsupportedResolution } from "../constants.js";
 import { applyBrand } from "../config.js";
 import { checkBudget, estimateCost, fitCountToBudget, formatCost } from "../core/cost.js";
 import { generateImageContent, refineImage } from "../core/gemini/images.js";
@@ -13,9 +13,9 @@ import type { ImageResolution } from "../constants.js";
 const RESOLUTIONS = ["512px", "1K", "2K", "4K"] as const;
 
 const common = {
-  model: z.string().optional().describe("Model: 'nano-banana-2' (default), 'nano-banana-2-lite' (drafts, ~4s, cheapest), 'nano-banana-pro' (hero images, text rendering), or a raw model ID."),
+  model: z.string().optional().describe("Model: 'nano-banana-3' (default), 'nano-banana-2-lite' (drafts, ~4s, cheapest), 'nano-banana-pro' (hero images, text rendering), 'nano-banana-2' (previous generation), or a raw model ID."),
   aspect_ratio: z.enum(ASPECT_RATIOS).optional().describe(`Aspect ratio: ${ASPECT_RATIOS.join(", ")}. E.g. '4:5' Instagram portrait, '9:16' story/reel.`),
-  resolution: z.enum(RESOLUTIONS).optional().describe("Output resolution (uppercase K): 512px, 1K (default), 2K, 4K. Higher costs more — don't pay 4K for social-media output."),
+  resolution: z.enum(RESOLUTIONS).optional().describe("Output resolution (uppercase K): 512px (nano-banana-2 only), 1K (default), 2K, 4K. nano-banana-2-lite is 1K only. Higher costs more — don't pay 4K for social-media output."),
   brand: z.string().optional().describe("Brand kit name from brands.json — merges reference folder, style prefix, and defaults. Explicit args win."),
   prefix: z.string().optional().describe("Filename prefix, e.g. 'product-hero-001'."),
   output_dir: z.string().optional().describe("Absolute directory to save into (bypasses the default images/ folder)."),
@@ -30,6 +30,16 @@ function mergeBrand<T extends { prompt: string; aspect_ratio?: string; model?: s
   const kit = deps.brands[brand];
   if (!kit) return `Unknown brand kit '${brand}'. Available: ${Object.keys(deps.brands).join(", ") || "(none — create brands.json in the media dir)"}`;
   return applyBrand(params, kit);
+}
+
+/** An explicit unsupported size is an error; one that only came from a brand kit is dropped. */
+function resolutionError(model: string, merged: { resolution?: string }, explicit: string | undefined): string | undefined {
+  const problem = unsupportedResolution(model, merged.resolution);
+  if (problem && !explicit) {
+    merged.resolution = undefined;
+    return undefined;
+  }
+  return problem;
 }
 
 const VIDEO_MIME: Record<string, string> = { mp4: "video/mp4", webm: "video/webm", mov: "video/quicktime" };
@@ -50,19 +60,19 @@ async function readImages(deps: Deps, paths: string[]): Promise<MediaBlob[] | st
 }
 
 export function registerImageTools(server: McpServer, deps: Deps): void {
-  // ── gemini_generate_image ──────────────────────────────────────────────────
-  server.registerTool("gemini_generate_image", {
+  // ── media_generate_image ──────────────────────────────────────────────────
+  server.registerTool("media_generate_image", {
     title: "Generate Image with Gemini",
     description: `Generate an image from a text prompt (Nano Banana family). Also does video-to-image: pass video_path to pull a styled still/cover from a video.
 
 Saves to disk + returns the image inline. Cost appears in every response (estimated_cost). Draft cheaply with model:'nano-banana-2-lite', finalize with the default or 'nano-banana-pro'.
-If generation exceeds ~50s you get status:"pending" with a job_id — the image still saves in the background (with auto-retry on overload). Check gemini_get_job.
+If generation exceeds ~50s you get status:"pending" with a job_id — the image still saves in the background (with auto-retry on overload). Check media_get_job.
 Prompting: describe the scene narratively (subject, camera, lighting, mood); state any exact text to render. Or set enhance_prompt:true to have a cheap text model expand your prompt (the expansion is returned so you can learn/reuse it).`,
     inputSchema: z.object({
       prompt: z.string().min(1).max(5000).describe("Descriptive generation prompt."),
       enhance_prompt: z.boolean().optional().describe("Expand a terse prompt via flash-lite before generating (~free)."),
-      video_path: z.string().optional().describe("Local video file — generate an image FROM this video (cover frames, style pulls). Uses nano-banana-2. Large videos may exceed the interactive window during upload — prefer short clips (<20MB)."),
-      thinking_level: z.enum(["minimal", "high"]).optional().describe("nano-banana-2 only. 'minimal' (default) is the cost saver."),
+      video_path: z.string().optional().describe("Local video file — generate an image FROM this video (cover frames, style pulls). Large videos may exceed the interactive window during upload — prefer short clips (<20MB)."),
+      thinking_level: z.enum(["minimal", "high"]).optional().describe("'minimal' is the cost saver; nano-banana-3 defaults to medium."),
       ...common,
     }).strict(),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -70,6 +80,8 @@ Prompting: describe the scene narratively (subject, camera, lighting, mood); sta
     const merged = mergeBrand(deps, params, params.brand);
     if (typeof merged === "string") return errorResult(merged);
     const model = resolveModel(merged.model, "image");
+    const badRes = resolutionError(model, merged, params.resolution);
+    if (badRes) return errorResult(badRes);
     const est = estimateCost({ kind: "image", model, resolution: merged.resolution as ImageResolution | undefined });
     const budget = checkBudget(est, params.confirm_cost ?? false, deps.config);
     if (!budget.ok) return errorResult(budget.message);
@@ -103,13 +115,13 @@ Prompting: describe the scene narratively (subject, camera, lighting, mood); sta
     });
   });
 
-  // ── gemini_edit_image ──────────────────────────────────────────────────────
-  server.registerTool("gemini_edit_image", {
+  // ── media_edit_image ──────────────────────────────────────────────────────
+  server.registerTool("media_edit_image", {
     title: "Edit Image with Gemini",
     description: `Edit existing image(s) with a text instruction: background swaps, lighting, object add/remove, style transfer, combining multiple inputs.
 
 SKETCH-OVER WORKFLOW: draw arrows/circles/notes on a copy of the image (any tool), pass the annotated image here with an instruction like "apply the annotated changes: replace the circled lamp with a plant; brighten the area marked by the arrow" — the model interprets the markup. Works because Nano Banana reads annotations as semantic instructions.
-Multiple image_paths let you combine/compose (e.g. put product from image 1 into scene of image 2). For iterative refinement chains, prefer gemini_refine_image (no image re-send per turn).`,
+Multiple image_paths let you combine/compose (e.g. put product from image 1 into scene of image 2). For iterative refinement chains, prefer media_refine_image (no image re-send per turn).`,
     inputSchema: z.object({
       prompt: z.string().min(1).max(5000).describe("What to change."),
       image_paths: z.array(z.string()).max(MAX_REFERENCE_IMAGES).optional().describe("Source image path(s). First is the primary edit target."),
@@ -125,6 +137,8 @@ Multiple image_paths let you combine/compose (e.g. put product from image 1 into
     const images = await readImages(deps, paths);
     if (typeof images === "string") return errorResult(images);
     const model = resolveModel(merged.model, "image");
+    const badRes = resolutionError(model, merged, params.resolution);
+    if (badRes) return errorResult(badRes);
     const est = estimateCost({ kind: "image", model, resolution: merged.resolution as ImageResolution | undefined });
     const budget = checkBudget(est, params.confirm_cost ?? false, deps.config);
     if (!budget.ok) return errorResult(budget.message);
@@ -138,8 +152,8 @@ Multiple image_paths let you combine/compose (e.g. put product from image 1 into
     });
   });
 
-  // ── gemini_generate_with_references ───────────────────────────────────────
-  server.registerTool("gemini_generate_with_references", {
+  // ── media_generate_with_references ───────────────────────────────────────
+  server.registerTool("media_generate_with_references", {
     title: "Generate Image with Reference Images",
     description: `Generate keeping a character/mascot/product consistent with reference images (up to 14; nano-banana-pro strongest: 6 object + 5 character refs).
 
@@ -159,7 +173,7 @@ Give 3-5 clean refs from different angles/expressions. Describe the NEW scene re
     let refs: MediaBlob[];
     if (merged.reference_folder) {
       const loaded = await deps.storage.loadReferenceImages(merged.reference_folder, maxRefs);
-      if (loaded.length === 0) return errorResult(`No images found in reference folder '${merged.reference_folder}'.`, "Check gemini_list_references for available folders.");
+      if (loaded.length === 0) return errorResult(`No images found in reference folder '${merged.reference_folder}'.`, "Check media_list_references for available folders.");
       refs = loaded;
     } else if (params.reference_paths?.length) {
       const read = await readImages(deps, params.reference_paths.slice(0, maxRefs));
@@ -169,6 +183,8 @@ Give 3-5 clean refs from different angles/expressions. Describe the NEW scene re
       return errorResult("Provide reference_folder or reference_paths (or a brand with a reference_folder).");
     }
     const model = resolveModel(merged.model, "image");
+    const badRes = resolutionError(model, merged, params.resolution);
+    if (badRes) return errorResult(badRes);
     const est = estimateCost({ kind: "image", model, resolution: merged.resolution as ImageResolution | undefined });
     const budget = checkBudget(est, params.confirm_cost ?? false, deps.config);
     if (!budget.ok) return errorResult(budget.message);
@@ -182,11 +198,11 @@ Give 3-5 clean refs from different angles/expressions. Describe the NEW scene re
     });
   });
 
-  // ── gemini_generate_variants ──────────────────────────────────────────────
-  server.registerTool("gemini_generate_variants", {
+  // ── media_generate_variants ──────────────────────────────────────────────
+  server.registerTool("media_generate_variants", {
     title: "Generate Multiple Image Variants",
     description: `Fire 2-4 parallel generations of the same prompt (background jobs) and pick the best. All save to disk as they finish; returns job ids immediately.
-max_budget (USD) trims the count to fit — e.g. 4 lite drafts under $0.15. For bigger runs (5+ images) use gemini_batch_generate instead (no count cap, 50% cheaper).`,
+max_budget (USD) trims the count to fit — e.g. 4 lite drafts under $0.15. For bigger runs (5+ images) use media_batch_generate instead (no count cap, 50% cheaper).`,
     inputSchema: z.object({
       prompt: z.string().min(1).max(5000),
       count: z.number().int().min(2).max(4).optional().describe("How many variants (default 3)."),
@@ -198,6 +214,8 @@ max_budget (USD) trims the count to fit — e.g. 4 lite drafts under $0.15. For 
     const merged = mergeBrand(deps, params, params.brand);
     if (typeof merged === "string") return errorResult(merged);
     const model = resolveModel(merged.model, "image");
+    const badRes = resolutionError(model, merged, params.resolution);
+    if (badRes) return errorResult(badRes);
     const unit = estimateCost({ kind: "image", model, resolution: merged.resolution as ImageResolution | undefined });
     let count = params.count ?? 3;
     let trimNote: string | undefined;
@@ -244,13 +262,13 @@ max_budget (USD) trims the count to fit — e.g. 4 lite drafts under $0.15. For 
         estimated_total_cost: total,
         estimated_cost_display: formatCost(total, deps.config),
         note: trimNote,
-        tip: "Variants save as they finish. Check gemini_list_jobs or gemini_list_media in 30-90s.",
+        tip: "Variants save as they finish. Check media_list_jobs or media_list_media in 30-90s.",
       })],
     };
   });
 
-  // ── gemini_refine_image ───────────────────────────────────────────────────
-  server.registerTool("gemini_refine_image", {
+  // ── media_refine_image ───────────────────────────────────────────────────
+  server.registerTool("media_refine_image", {
     title: "Refine Image (multi-turn session)",
     description: `Iteratively refine an image across turns WITHOUT re-sending it each time (Interactions API sessions).
 Start: pass image_path (any local image) + instruction → returns session_id.
@@ -271,6 +289,8 @@ If the upstream session expires, the tool automatically restarts from the last o
     // model param) — price and record against that, not whatever the caller passed this turn.
     const sessionModel = params.session_id ? deps.sessions.get(params.session_id)?.model : undefined;
     const model = sessionModel ?? resolveModel(merged.model, "image");
+    const badRes = resolutionError(model, merged, params.resolution);
+    if (badRes) return errorResult(badRes);
     const est = estimateCost({ kind: "image", model, resolution: merged.resolution as ImageResolution | undefined });
     const budget = checkBudget(est, params.confirm_cost ?? false, deps.config);
     if (!budget.ok) return errorResult(budget.message);
@@ -301,7 +321,7 @@ If the upstream session expires, the tool automatically restarts from the last o
         })).sessionId;
       }
     }
-    // sessionId lands in job meta so a lost response is recoverable via gemini_get_job.
+    // sessionId lands in job meta so a lost response is recoverable via media_get_job.
     await deps.registry.update(job.id, {
       state: "complete", outputs: saved.map((s) => s.filePath),
       meta: { ...deps.registry.get(job.id)?.meta, sessionId },

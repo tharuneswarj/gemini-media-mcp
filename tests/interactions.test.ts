@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { createInteraction, downloadFromUri } from "../src/core/gemini/interactions.js";
+import { classifyGeminiError } from "../src/core/errors.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -36,7 +37,7 @@ describe("createInteraction REST fallback", () => {
   });
   it("normalizes uri-delivered video output", async () => {
     stubFetch({ id: "ix_9", output_video: { uri: "https://generativelanguage.googleapis.com/v1beta/files/abc:download", mime_type: "video/mp4" } });
-    const res = await createInteraction({ ai: {} as never, apiKey: "K" }, { model: "gemini-omni-flash-preview", input: "a cat" });
+    const res = await createInteraction({ ai: {} as never, apiKey: "K" }, { model: "gemini-omni-1.2-flash", input: "a cat" });
     expect(res.fileUris).toHaveLength(1);
     expect(res.media).toHaveLength(0);
   });
@@ -58,12 +59,21 @@ describe("createInteraction REST fallback", () => {
     expect(sentBody.response_format).toEqual({ type: "image" });
     expect(sentBody).not.toHaveProperty("responseFormat");
   });
+  it("surfaces Google's message from SDK errors so they classify correctly", async () => {
+    const err = Object.assign(new Error("403 API error occurred: {}"), {
+      statusCode: 403, body: JSON.stringify([{ error: { code: 403, status: "PERMISSION_DENIED", message: "content expired" } }]),
+    });
+    const sdkCreate = vi.fn(async () => { throw err; });
+    const caught = await createInteraction({ ai: { interactions: { create: sdkCreate } } as never, apiKey: "K" }, { model: "m", input: "x" }).catch((e) => e);
+    expect(caught.message).toBe("HTTP 403 PERMISSION_DENIED: content expired");
+    expect(classifyGeminiError(caught).kind).toBe("expired_session");
+  });
   it("sends snake_case chaining and config keys on the SDK path", async () => {
     const sdkCreate = vi.fn(async (_body: unknown) => ({ id: "ix_chain" }));
     const res = await createInteraction(
       { ai: { interactions: { create: sdkCreate } } as never, apiKey: "K" },
       {
-        model: "gemini-omni-flash-preview",
+        model: "gemini-omni-1.2-flash",
         input: [{ type: "image", mimeType: "image/png", data: "aW1n" }],
         previousInteractionId: "ix_1",
         generationConfig: { video_config: { task: "image_to_video" } },

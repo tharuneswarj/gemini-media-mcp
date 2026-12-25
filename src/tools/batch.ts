@@ -1,12 +1,12 @@
 /**
- * gemini-media-mcp — batch image generation at 50% of interactive pricing (Batch API).
+ * media-mcp — batch image generation at 50% of interactive pricing (Batch API).
  *
  * Always async, like video (SPEC-consistent): the tool submits the batch, registers a job,
  * launches a background poller, and returns immediately. The poller checks once a minute
  * (BATCH_POLL_INTERVAL_MS) and gives up after BATCH_POLL_DEADLINE_MS (26h — the documented
  * target turnaround is ≤24h, so 26h is a safety margin, not a real expectation of lateness).
  * Resumable across restarts via job.remoteRef (the batch job's server-generated `name`),
- * same shape as resumeVideoJobs for Veo. See core/gemini/batch.ts for the verified wire
+ * re-attached on startup via the remote job name. See core/gemini/batch.ts for the verified wire
  * shapes (ai.batches.create/get, JobState enum, inlinedResponses location).
  * No unit tests for the API glue — smoke ("batch" section) verifies submission + a
  * recognizable state without waiting for completion (batches can take hours).
@@ -14,7 +14,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Deps, JobRecord } from "../types.js";
-import { BATCH_POLL_DEADLINE_MS, BATCH_POLL_INTERVAL_MS, resolveModel, type ImageResolution } from "../constants.js";
+import { BATCH_POLL_DEADLINE_MS, BATCH_POLL_INTERVAL_MS, resolveModel, type ImageResolution, unsupportedResolution } from "../constants.js";
 import { checkBudget, estimateCost, fitCountToBudget, formatCost } from "../core/cost.js";
 import { classifyGeminiError, isRetryable } from "../core/errors.js";
 import { extractBatchImages, getBatchStatus, submitImageBatch, type BatchItem, type BatchStatus } from "../core/gemini/batch.js";
@@ -82,7 +82,7 @@ export function runBatchJob(deps: Deps, job: JobRecord): void {
             outputs.push(saved.filePath);
           }
         }
-        // Persist per-item failures so gemini_get_job can surface them (Task 14).
+        // Persist per-item failures so media_get_job can surface them (Task 14).
         const liveMeta = { ...deps.registry.get(job.id)?.meta, failures };
         if (outputs.length === 0) {
           await deps.registry.update(job.id, {
@@ -122,16 +122,16 @@ export function resumeBatchJobs(deps: Deps): void {
 }
 
 export function registerBatchTools(server: McpServer, deps: Deps): void {
-  server.registerTool("gemini_batch_generate", {
+  server.registerTool("media_batch_generate", {
     title: "Batch Generate Images (50% off)",
     description: `Submit up to 100 image prompts as one Batch API job at HALF the per-image price. Target turnaround ≤24h, usually much faster (often minutes). Perfect for non-urgent volume: mascot template sets, carousel backgrounds, content-calendar batches.
-Each prompt can be a plain string or {prompt, aspect_ratio}. max_budget trims the list from the END to fit. Results save as <prefix>-01, -02, … Poll gemini_get_job.`,
+Each prompt can be a plain string or {prompt, aspect_ratio}. max_budget trims the list from the END to fit. Results save as <prefix>-01, -02, … Poll media_get_job.`,
     inputSchema: z.object({
       prompts: z.array(z.union([
         z.string(),
         z.object({ prompt: z.string(), aspect_ratio: z.string().optional() }).strict(),
       ])).min(1).max(100),
-      model: z.string().optional().describe("Default nano-banana-2. Lite is cheapest ($0.0168/image batched)."),
+      model: z.string().optional().describe("Default nano-banana-3. Lite is cheapest ($0.0168/image batched)."),
       resolution: z.enum(["512px", "1K", "2K", "4K"]).optional(),
       aspect_ratio: z.string().optional().describe("Default for items that don't set their own."),
       max_budget: z.number().positive().optional().describe("USD cap — prompt list is trimmed from the end to fit."),
@@ -142,6 +142,8 @@ Each prompt can be a plain string or {prompt, aspect_ratio}. max_budget trims th
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   }, async (params) => {
     const model = resolveModel(params.model, "image");
+    const badRes = unsupportedResolution(model, params.resolution);
+    if (badRes) return errorResult(badRes);
     const unit = estimateCost({ kind: "image", model, resolution: params.resolution as ImageResolution | undefined, batch: true });
     let items: BatchItem[] = params.prompts.map((p) =>
       typeof p === "string"
@@ -168,7 +170,7 @@ Each prompt can be a plain string or {prompt, aspect_ratio}. max_budget trims th
     });
     let running: JobRecord;
     try {
-      const { name } = await submitImageBatch(deps.ai, model, items, `gemini-media-mcp ${job.id}`);
+      const { name } = await submitImageBatch(deps.ai, model, items, `media-mcp ${job.id}`);
       running = await deps.registry.update(job.id, { state: "running", remoteRef: name });
     } catch (err) {
       const classified = classifyGeminiError(err);
@@ -185,7 +187,7 @@ Each prompt can be a plain string or {prompt, aspect_ratio}. max_budget trims th
         estimated_cost_display: formatCost(total, deps.config),
         savings_vs_interactive: formatCost(total, deps.config) + " (50% off standard)",
         note: trimNote,
-        tip: "Batches usually land within minutes to a few hours (≤24h worst case). Poll gemini_get_job.",
+        tip: "Batches usually land within minutes to a few hours (≤24h worst case). Poll media_get_job.",
       })],
     };
   });

@@ -1,5 +1,32 @@
 # Changelog
 
+## 3.0.0 — 2026-12-25
+
+Renamed: gemini-media-mcp → **media-mcp**. Every tool prefix changes from `gemini_` to `media_`. The media folder, spend ledger, sessions and environment variables stay as they are.
+
+### Fixed
+- Video works on a live model again. Google shut down `gemini-omni-flash-preview` and every Veo 3.1 preview on 2026-10-22; video now uses `gemini-omni-1.2-flash` ($0.07/s at 720p, down from $0.10).
+- An image size the chosen model doesn't support is rejected before any paid call. One that only came from a brand kit is dropped instead.
+- Video, music and speech errors show Google's own message instead of a bare HTTP code.
+- A video, song or speech request whose connection drops is no longer sent again, because Google may already have billed it. Google's library was resending these up to 4 times by itself, on top of this server's own 3 attempts. A song that fails to download is downloaded again, not generated again.
+- A brand kit's image model no longer blocks `media_generate_video`.
+
+### Changed
+- Default image model is `nano-banana-3`. `nano-banana-2` stays available; Google has deprecated it.
+- Speech uses `gemini-3.8-flash-tts` (the 3.1 preview shuts down on 2027-01-30) and has a `style` param. Text is read verbatim, so bracketed style cues no longer belong in it.
+- Speech estimates use the rates that start on 2027-01-01. Google charges half that until then.
+- Video length defaults to 8s and is always sent, so the cost estimate matches the request.
+
+### Added
+- `media_extend_video` on Omni: 3–10s per call, up to 30s in total, from a session or a file.
+- `last_frame` works again, for clips up to 10s. Reference images for video go from 3 to 6.
+- Edits and extensions fall back to uploading the local file when the upstream session has expired.
+- `lyria-4` music model. Video resolutions 360p, 1080p and 4K, and clips up to 15s.
+
+### Breaking
+- Tool names, as above.
+- Veo is gone, with the `veo*` model names and the `negative_prompt` param. Put anything to avoid in the prompt.
+
 ## 2.0.0 — 2026-07-12
 
 Repo renamed: gemini-image-mcp → **gemini-media-mcp**.

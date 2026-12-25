@@ -1,33 +1,26 @@
 /**
- * gemini-media-mcp — video tools: generate (Omni/Veo), extend (Veo), edit (Omni conversational).
+ * media-mcp — video tools: generate, extend and conversational edit, all on Gemini Omni.
  *
  * Video is ALWAYS async (SPEC §3.3): tools validate → cost-gate → register job → launch a
  * background runner → return the job id immediately. Runners live here (tool-layer
  * orchestration, same layer that owns the image background continuation in shared.ts).
- * No unit tests for the API glue — smoke ("video-omni" section) + interactive E2E verify it;
- * tests/video-resume.test.ts locks the GenerateVideosOperation prototype contract resume relies on.
+ * No unit tests for the API glue: the smoke script's "video-omni" section verifies it live.
  */
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-// Value import (not `import type`): resumeVideoJobs constructs real GenerateVideosOperation instances.
-import { GenerateVideosOperation } from "@google/genai";
 import type { Deps, JobRecord, MediaBlob, Sidecar } from "../types.js";
-import { VEO_DURATIONS, VEO_MAX_REFERENCE_IMAGES, VEO_POLL_DEADLINE_MS, VEO_POLL_INTERVAL_MS, VIDEO_ASPECT_RATIOS, VIDEO_MODELS, resolveModel } from "../constants.js";
+import { OMNI_ASSUMED_SECONDS, OMNI_DEFAULT_SECONDS, OMNI_MAX_KEYFRAME_SECONDS, OMNI_MAX_TOTAL_SECONDS, OMNI_MAX_UPLOAD_SECONDS, VIDEO_ASPECT_RATIOS, VIDEO_MAX_REFERENCE_IMAGES, VIDEO_MODELS, resolveModel } from "../constants.js";
 import type { VideoResolution } from "../constants.js";
 import { applyBrand } from "../config.js";
 import { checkBudget, estimateCost, formatCost } from "../core/cost.js";
 import { classifyGeminiError, isRetryable } from "../core/errors.js";
 import { uploadFileAndWait } from "../core/gemini/files.js";
 import { downloadFromUri } from "../core/gemini/interactions.js";
-import { generateOmniVideo } from "../core/gemini/video-omni.js";
-import { getVeoOperation, startVeoGeneration, type VeoParams } from "../core/gemini/video-veo.js";
+import { generateOmniVideo, ROLE_PREFIX, type OmniParams, type OmniResult } from "../core/gemini/video-omni.js";
 import { enhancePrompt } from "../core/gemini/prompt-enhancer.js";
 import { errorResult, jsonBlock, type ToolResult } from "./shared.js";
 
 const OMNI_ID = VIDEO_MODELS.omni.id;
-// Explicit Set<string>: VIDEO_MODELS is `as const`, so a bare `new Set([...ids])` would infer a
-// literal-union element type — then `.has(model)` on a plain `string` (resolveModel's return) fails to typecheck.
-const VEO_API_MODELS = new Set<string>([VIDEO_MODELS.veo.id, VIDEO_MODELS["veo-fast"].id, VIDEO_MODELS["veo-lite"].id]);
 
 /** Throwing retry helper for non-GenResult async work (start/poll/download).
  *  NOTE: attempts reset per phase — each start/poll/download call gets its own retryMaxAttempts budget.
@@ -51,7 +44,7 @@ export async function retrying<T>(deps: Deps, jobId: string, fn: () => Promise<T
 
 async function saveVideoOutput(
   deps: Deps, job: JobRecord, bytes: Buffer,
-  extra: { remoteVideoUri?: string; interactionId?: string; sessionId?: string }
+  extra: { remoteVideoUri?: string; interactionId?: string; sessionId?: string; outputTokens?: number }
 ): Promise<{ filePath: string; sidecar: Sidecar }> {
   const meta = (job.meta ?? {}) as { prefix?: string; outputDir?: string; params?: Record<string, unknown> };
   const saved = await deps.storage.saveMedia({
@@ -60,7 +53,7 @@ async function saveVideoOutput(
   });
   const sidecar: Sidecar = {
     prompt: job.prompt, model: job.model,
-    params: { ...(meta.params ?? {}), remote_video: extra.remoteVideoUri, interaction_id: extra.interactionId },
+    params: { ...(meta.params ?? {}), remote_video: extra.remoteVideoUri, interaction_id: extra.interactionId, output_tokens: extra.outputTokens },
     estimated_cost: job.estimatedCost, created: new Date().toISOString(),
     job_id: job.id, session_id: extra.sessionId,
   };
@@ -77,43 +70,10 @@ async function failJob(deps: Deps, jobId: string, err: unknown): Promise<void> {
   console.error(`[background] ${jobId} failed: ${classified.message}`);
 }
 
-/** Background runner: Veo LRO → poll → download → save. Also used by resume (pass a rebuilt {name} operation). */
-export function runVeoJob(deps: Deps, job: JobRecord, start: () => Promise<{ name: string; operation: GenerateVideosOperation }>): void {
-  void (async () => {
-    try {
-      await deps.registry.update(job.id, { state: "running" });
-      const { name, operation } = await retrying(deps, job.id, start);
-      if (name) await deps.registry.update(job.id, { remoteRef: name });
-      let op: GenerateVideosOperation = operation;
-      // Veo generation: 11s to ~6min (SPEC §2.2). Wording below deliberately avoids
-      // "timeout"/"deadline" — those words would make classifyGeminiError mislabel this
-      // permanent give-up as a retryable network/overload error.
-      const deadline = Date.now() + VEO_POLL_DEADLINE_MS;
-      for (;;) {
-        if (Date.now() > deadline) {
-          throw new Error(`Veo operation ${name} still not done after 15 minutes — giving up on this poller. The operation may still complete upstream within Google's ~48h retention, but this job is closed; re-run the generation if needed.`);
-        }
-        await new Promise((r) => setTimeout(r, VEO_POLL_INTERVAL_MS));
-        const status = await retrying(deps, job.id, () => getVeoOperation(deps.ai, op));
-        op = status.operation;
-        if (!status.done) continue;
-        if (status.error || !status.video) throw new Error(status.error ?? "No video in finished operation.");
-        const uri = status.video.uri;
-        if (!uri) throw new Error("Finished operation has no downloadable uri.");
-        const bytes = await retrying(deps, job.id, () => downloadFromUri(deps.config.apiKey, uri));
-        await saveVideoOutput(deps, job, bytes, { remoteVideoUri: uri });
-        return;
-      }
-    } catch (err) {
-      await failJob(deps, job.id, err);
-    }
-  })().catch((e) => console.error(`[background] ${job.id} runner crashed: ${e}`));
-}
-
 /** Background runner: Omni interaction → (inline | uri download) → save (+ session for edits). */
 export function runOmniJob(
   deps: Deps, job: JobRecord,
-  make: () => Promise<{ interactionId: string; media: MediaBlob[]; fileUris: string[]; text?: string }>,
+  make: () => Promise<OmniResult>,
   sessionSeed?: { existingSessionId?: string }
 ): void {
   void (async () => {
@@ -130,7 +90,7 @@ export function runOmniJob(
       }
       let sessionId = sessionSeed?.existingSessionId;
       const { filePath: savedPath, sidecar } = await saveVideoOutput(deps, job, bytes, {
-        interactionId: result.interactionId, sessionId,
+        interactionId: result.interactionId, sessionId, outputTokens: result.outputTokens,
       });
       if (result.interactionId) {
         if (sessionId && deps.sessions.get(sessionId)) {
@@ -143,7 +103,7 @@ export function runOmniJob(
           // Re-read live meta: `job` was captured at launch and may be stale by now.
           await deps.registry.update(job.id, { meta: { ...deps.registry.get(job.id)?.meta, sessionId } });
           // The sidecar was written before this session existed — rewrite it so the file on disk
-          // carries the session id too (gemini_list_media/sidecar readers see it, not just the job).
+          // carries the session id too (media_list_media/sidecar readers see it, not just the job).
           await deps.storage.writeSidecar(savedPath, { ...sidecar, session_id: sessionId });
         }
       }
@@ -153,28 +113,64 @@ export function runOmniJob(
   })().catch((e) => console.error(`[background] ${job.id} runner crashed: ${e}`));
 }
 
-/** Startup resume: re-attach pollers to Veo jobs (operation name survives); Omni jobs cannot resume. */
-export function resumeVideoJobs(deps: Deps): void {
+/** Omni jobs have no remote reference to resume from, so a restart fails them honestly.
+ *  "video-veo" jobs can only come from a v2.0 ledger; Google shut Veo down on 2026-10-22. */
+export function failOrphanedVideoJobs(deps: Deps): void {
   for (const job of deps.registry.incomplete()) {
-    if (job.kind === "video-veo" && job.remoteRef) {
-      console.error(`[resume] re-attaching Veo poller for ${job.id} (${job.remoteRef})`);
-      const remoteRef = job.remoteRef;
-      runVeoJob(deps, job, async () => ({
-        name: remoteRef,
-        // Only the operation `name` survives a restart. getVideosOperation CALLS
-        // `operation._fromAPIResponse(...)` on the object it's handed (verified in
-        // @google/genai 2.11.0 dist/node/index.mjs), so the rebuilt handle must be a REAL
-        // GenerateVideosOperation instance with its prototype intact — a plain `{ name }`
-        // literal would TypeError on the first poll. tests/video-resume.test.ts locks this.
-        operation: Object.assign(new GenerateVideosOperation(), { name: remoteRef }),
-      }));
-    } else if (job.kind === "video-veo" || job.kind === "video-omni") {
-      void deps.registry.update(job.id, {
-        state: "failed",
-        error: { kind: "unknown", message: "Server restarted before the video job got a resumable reference.", guidance: "Re-run the generation." },
-      }).catch((e) => console.error(`[background] ${job.id} resume-mark-failed update failed: ${e}`));
+    if (job.kind !== "video-veo" && job.kind !== "video-omni") continue;
+    const message = job.kind === "video-veo"
+      ? "Google shut down the Veo models on 2026-10-22, so this job can no longer finish."
+      : "Server restarted while this video was generating.";
+    void deps.registry.update(job.id, {
+      state: "failed",
+      error: { kind: "unknown", message, guidance: "Re-run the generation with model 'omni'." },
+    }).catch((e) => console.error(`[background] ${job.id} mark-failed update failed: ${e}`));
+  }
+}
+
+interface VideoSource {
+  previousInteractionId?: string;
+  path?: string;          // local copy, used when there is no interaction to continue or it has expired
+  totalSeconds?: number;  // known only for clips this server made with v2.1 or later
+  resolution?: VideoResolution;
+}
+
+/** Work out what an edit or extension continues from: a session, or a file and its sidecar. */
+async function resolveSource(deps: Deps, args: { session_id?: string; video_path?: string }): Promise<VideoSource | ToolResult> {
+  if (!args.session_id && !args.video_path) return errorResult("Provide video_path or session_id.");
+  let path = args.video_path;
+  let previousInteractionId: string | undefined;
+  if (args.session_id) {
+    // A second job on a running session would chain off a stale interaction id and fork the
+    // session: the runner updates lastInteractionId only when its video lands.
+    const busy = deps.registry.incomplete().some((j) =>
+      j.kind === "video-omni" && (j.meta?.params as { session?: string } | undefined)?.session === args.session_id
+    );
+    if (busy) return errorResult("Another job on this session is still running.", "Poll media_get_job for it, then retry.");
+    const session = deps.sessions.get(args.session_id);
+    if (!session) return errorResult(`Unknown session '${args.session_id}'.`, "Use the session_id returned by an earlier video job, or pass video_path.");
+    if (session.mediaKind !== "video") return errorResult(`Session '${args.session_id}' is an image session.`, "Use media_refine_image for it.");
+    previousInteractionId = session.lastInteractionId;
+    path = session.lastOutputPath;
+  }
+  const sidecar = path ? await deps.storage.readSidecar(path) : null;
+  const p = (sidecar?.params ?? {}) as { interaction_id?: string; total_seconds?: number; resolution?: VideoResolution };
+  if (!previousInteractionId && sidecar?.model === OMNI_ID) previousInteractionId = p.interaction_id;
+  return { previousInteractionId, path, totalSeconds: p.total_seconds, resolution: p.resolution };
+}
+
+/** Continue upstream when possible. Falls back to uploading the local file when there is nothing to continue or it expired. */
+async function continueVideo(deps: Deps, source: VideoSource, req: Omit<OmniParams, "previousInteractionId" | "inputVideoUri">): Promise<OmniResult> {
+  if (source.previousInteractionId) {
+    try {
+      return await generateOmniVideo(deps, { ...req, previousInteractionId: source.previousInteractionId });
+    } catch (err) {
+      const tooLong = (source.totalSeconds ?? 0) > OMNI_MAX_UPLOAD_SECONDS;
+      if (classifyGeminiError(err).kind !== "expired_session" || !source.path || tooLong) throw err;
     }
   }
+  const inputVideoUri = (await uploadFileAndWait(deps.ai, source.path as string, "video/mp4")).uri;
+  return generateOmniVideo(deps, { ...req, inputVideoUri });
 }
 
 const generatingResponse = (deps: Deps, jobId: string, est: number, extra?: Record<string, unknown>): ToolResult => ({
@@ -184,34 +180,31 @@ const generatingResponse = (deps: Deps, jobId: string, est: number, extra?: Reco
     estimated_cost: est,
     estimated_cost_display: formatCost(est, deps.config),
     expected_time: "11s to ~6min depending on load",
-    tip: "Poll gemini_get_job with this job_id. The mp4 saves to the videos/ folder automatically.",
+    tip: "Poll media_get_job with this job_id. The mp4 saves to the videos/ folder automatically.",
     ...extra,
   })],
 });
 
 export function registerVideoTools(server: McpServer, deps: Deps): void {
-  // ── gemini_generate_video ─────────────────────────────────────────────────
-  server.registerTool("gemini_generate_video", {
-    title: "Generate Video (Omni / Veo)",
-    description: `Text-to-video and image-to-video. Returns a job_id immediately; the mp4 saves in the background (11s-6min). Native audio on all models.
+  // ── media_generate_video ─────────────────────────────────────────────────
+  server.registerTool("media_generate_video", {
+    title: "Generate Video (Omni)",
+    description: `Text-to-video and image-to-video with Gemini Omni 1.2, native audio included. Returns a job_id immediately; the mp4 saves in the background.
 
-MODELS & COST/SEC: omni (default, ~$0.10/s 720p, 3-10s clips, fastest+cheapest) | veo-lite ($0.05/s 720p) | veo-fast ($0.10-0.30/s, up to 4K) | veo ($0.40-0.60/s, highest quality).
-VEO-ONLY FEATURES: reference_paths (≤3 asset refs for character/product consistency), negative_prompt, resolution 1080p/4k. Combining first_frame with reference_paths on Veo may fail upstream (the API marks them mutually exclusive).
-last_frame (first→last interpolation) routes to the full 'veo' model, but Gemini's API currently returns "use case not supported" on ALL models — interpolation is upstream-unavailable right now. Use first_frame alone for image-to-video, which works everywhere.
-DURATION: veo takes an exact duration_seconds of 4|6|8 (1080p/4k require 8, default 8 if unset). omni accepts an optional 3-10s duration_seconds as a best-effort hint (upstream adherence unconfirmed) or auto-chooses within 3-10s if omitted.
-Longer sequences: generate clips and chain via gemini_extend_video (Veo) or feed clip N's final frame as clip N+1's first_frame.
-Omni generations return a session (visible via gemini_get_job) usable with gemini_edit_video.
-9:16 for reels/stories, 16:9 for landscape. Prompt with subject+action, camera movement, lighting, mood, audio cues (or enhance_prompt:true).`,
+COST/SEC: 360p $0.023 | 720p $0.07 (default) | 1080p $0.104 | 4k $0.209. 1080p and 4k are upscaled. Default length ${OMNI_DEFAULT_SECONDS}s.
+first_frame animates an image. Add last_frame to move from one image to the other (max ${OMNI_MAX_KEYFRAME_SECONDS}s; pass the same image twice for a loop). reference_paths keeps characters or products consistent; it can't be combined with first_frame.
+Longer sequences: media_extend_video continues a clip up to ${OMNI_MAX_TOTAL_SECONDS}s in total.
+Generations return a session (visible via media_get_job) usable with media_edit_video and media_extend_video.
+9:16 for reels/stories, 16:9 for landscape. Prompt with subject+action, camera movement, lighting, mood, audio cues (or enhance_prompt:true). Put anything to avoid in the prompt itself.`,
     inputSchema: z.object({
       prompt: z.string().min(1).max(4000),
-      model: z.string().optional().describe("omni (default) | veo | veo-fast | veo-lite | raw ID."),
+      model: z.string().optional().describe("omni (default and only video model; Google shut down Veo in October 2026)."),
       first_frame: z.string().optional().describe("Image path used as the first frame (image-to-video)."),
-      last_frame: z.string().optional().describe("First→last interpolation — routed to the full 'veo' model, but currently unavailable upstream on any model (Gemini returns use-case-unsupported). Use first_frame alone for image-to-video, which works."),
-      reference_paths: z.array(z.string()).max(VEO_MAX_REFERENCE_IMAGES).optional().describe("Veo: up to 3 reference images (character/product consistency). Omni: refs addressed as <IMAGE_REF_0>… in the prompt."),
-      negative_prompt: z.string().optional().describe("Veo only. For omni, put negatives in the prompt itself."),
+      last_frame: z.string().optional().describe("Image path the clip ends on. Needs first_frame."),
+      reference_paths: z.array(z.string()).max(VIDEO_MAX_REFERENCE_IMAGES).optional().describe("Up to 6 reference images. Refer to them in plain words by order or content, e.g. \"the woman from the first image\"."),
       aspect_ratio: z.enum(VIDEO_ASPECT_RATIOS).optional(),
-      resolution: z.enum(["720p", "1080p", "4k"]).optional().describe("Veo only (omni is 720p). 1080p/4k need duration_seconds 8; veo-lite has no 4k."),
-      duration_seconds: z.number().int().min(3).max(10).optional().describe("Veo: exact 4|6|8 (1080p/4k require 8). Omni: optional 3-10s hint — model may still choose within that range; upstream adherence unconfirmed."),
+      resolution: z.enum(["360p", "720p", "1080p", "4k"]).optional().describe("Default 720p."),
+      duration_seconds: z.number().int().min(3).max(15).optional().describe(`3-15s, default ${OMNI_DEFAULT_SECONDS}.`),
       enhance_prompt: z.boolean().optional(),
       brand: z.string().optional().describe("Brand kit — merges style prefix + defaults."),
       prefix: z.string().optional(),
@@ -222,11 +215,12 @@ Omni generations return a session (visible via gemini_get_job) usable with gemin
   }, async (params) => {
     const kit = params.brand ? deps.brands[params.brand] : undefined;
     if (params.brand && !kit) return errorResult(`Unknown brand kit '${params.brand}'.`);
-    const merged = applyBrand({ prompt: params.prompt, model: params.model, aspect_ratio: params.aspect_ratio }, kit);
-    const model = resolveModel(merged.model, "video");
-    const isVeo = VEO_API_MODELS.has(model);
-    const isOmni = model === OMNI_ID;
-    if (!isVeo && !isOmni) return errorResult(`'${model}' is not a known video model.`, "Use omni, veo, veo-fast, veo-lite, or a valid raw video model ID.");
+    // A kit's default_model is an image model, so only the explicit param picks the video model.
+    const merged = applyBrand({ prompt: params.prompt, aspect_ratio: params.aspect_ratio }, kit);
+    const model = resolveModel(params.model, "video");
+    if (model !== OMNI_ID) {
+      return errorResult(`'${params.model}' is not an available video model.`, "Use 'omni', or leave model out. Google shut down the Veo models on 2026-10-22.");
+    }
 
     // Brand kits may carry IMAGE aspect ratios (e.g. 4:5) as their default; video supports only
     // 16:9/9:16. An explicit param is already enum-validated, so only a kit default can be invalid
@@ -236,137 +230,100 @@ Omni generations return a session (visible via gemini_get_job) usable with gemin
       console.error(`[video] brand '${params.brand}': default_aspect_ratio '${aspectRatio}' is not a video aspect ratio (${VIDEO_ASPECT_RATIOS.join(", ")}) — ignoring it for this call`);
       aspectRatio = undefined;
     }
-
-    // Feature validation
-    if (!isVeo && (params.last_frame || params.negative_prompt || (params.resolution && params.resolution !== "720p"))) {
-      return errorResult("last_frame / negative_prompt / 1080p/4k are Veo-only features.", "Set model to 'veo', 'veo-fast', or 'veo-lite' — or drop those params for omni.");
+    if (params.first_frame && params.reference_paths?.length) {
+      return errorResult("Omni takes first_frame OR reference_paths, not both.", "Use first_frame to animate an image, or reference_paths to keep a subject consistent.");
     }
     if (params.last_frame && !params.first_frame) {
-      return errorResult("last_frame requires first_frame — Veo interpolates from the first frame to the last.", "Provide first_frame as well, or drop last_frame.");
-    }
-    if (params.last_frame && model !== VIDEO_MODELS.veo.id) {
-      return errorResult("first→last frame interpolation is only supported on model 'veo' (not veo-fast/veo-lite).", "Set model: 'veo', or drop last_frame for an image-to-video clip.");
-    }
-    if (isOmni && params.first_frame && params.reference_paths?.length) {
-      return errorResult("Omni takes first_frame OR reference_paths, not both.", "Use first_frame for image-to-video, or reference_paths for reference-to-video (address them as <IMAGE_REF_0>… in the prompt) — or switch to a veo model.");
-    }
-    if (model === VIDEO_MODELS["veo-lite"].id && params.resolution === "4k") {
-      return errorResult("veo-lite has no 4k.", "Use veo or veo-fast for 4k.");
-    }
-    if (isVeo && params.duration_seconds !== undefined && !(VEO_DURATIONS as readonly number[]).includes(params.duration_seconds)) {
-      return errorResult(`Veo duration_seconds must be one of ${VEO_DURATIONS.join(", ")}.`, "Use 4, 6, or 8 — or drop duration_seconds to default to 8.");
-    }
-    const veoDuration = params.duration_seconds ?? 8;
-    if (isVeo && (params.resolution === "1080p" || params.resolution === "4k") && veoDuration !== 8) {
-      return errorResult("1080p/4k require duration_seconds: 8.");
+      return errorResult("last_frame requires first_frame.", "Provide first_frame as well, or drop last_frame.");
     }
 
-    const est = estimateCost({
-      kind: "video", model,
-      resolution: (params.resolution ?? "720p") as VideoResolution,
-      // Veo: the resolved concrete duration. Omni: the requested hint if any, else undefined
-      // (estimateCost assumes OMNI_ASSUMED_SECONDS worst-case when duration is unknown).
-      durationSeconds: isVeo ? veoDuration : params.duration_seconds,
-    });
+    const resolution = params.resolution ?? "720p";
+    const durationSeconds = params.duration_seconds ?? OMNI_DEFAULT_SECONDS;
+    if (params.last_frame && durationSeconds > OMNI_MAX_KEYFRAME_SECONDS) {
+      return errorResult(`Clips with a last_frame can be at most ${OMNI_MAX_KEYFRAME_SECONDS}s.`, "Lower duration_seconds, or drop last_frame.");
+    }
+    const est = estimateCost({ kind: "video", model, resolution, durationSeconds });
     const budget = checkBudget(est, params.confirm_cost ?? false, deps.config);
     if (!budget.ok) return errorResult(budget.message);
+
+    // Load local image inputs
+    const images: MediaBlob[] = [];
+    for (const p of params.first_frame ? [params.first_frame, ...(params.last_frame ? [params.last_frame] : [])] : params.reference_paths ?? []) {
+      const img = await deps.storage.readFileAsBase64(p);
+      if (!img) return errorResult(`Could not read image: '${p}'`);
+      images.push({ base64Data: img.base64Data, mimeType: img.mimeType });
+    }
 
     let prompt = merged.prompt;
     if (params.enhance_prompt) prompt = (await enhancePrompt(deps, prompt, "video")).prompt;
 
-    // Load local image inputs
-    const readBlob = async (p: string | undefined): Promise<MediaBlob | undefined | string> => {
-      if (!p) return undefined;
-      const img = await deps.storage.readFileAsBase64(p);
-      return img ? { base64Data: img.base64Data, mimeType: img.mimeType } : `Could not read image: '${p}'`;
-    };
-    const first = await readBlob(params.first_frame);
-    if (typeof first === "string") return errorResult(first);
-    const last = await readBlob(params.last_frame);
-    if (typeof last === "string") return errorResult(last);
-    const refs: MediaBlob[] = [];
-    for (const p of params.reference_paths ?? []) {
-      const b = await readBlob(p);
-      if (typeof b === "string") return errorResult(b);
-      if (b) refs.push(b);
-    }
-
-    const jobParams = {
-      aspect_ratio: aspectRatio, resolution: params.resolution,
-      duration_seconds: isVeo ? veoDuration : params.duration_seconds,
-      first_frame: params.first_frame, last_frame: params.last_frame, reference_paths: params.reference_paths, brand: params.brand,
-    };
     const job = await deps.registry.create({
-      kind: isVeo ? "video-veo" : "video-omni", model, prompt, estimatedCost: est,
-      meta: { prefix: params.prefix ?? "video", outputDir: params.output_dir, params: jobParams },
+      kind: "video-omni", model, prompt, estimatedCost: est,
+      meta: {
+        prefix: params.prefix ?? "video", outputDir: params.output_dir,
+        params: {
+          aspect_ratio: aspectRatio, resolution, duration_seconds: durationSeconds, total_seconds: durationSeconds,
+          first_frame: params.first_frame, last_frame: params.last_frame, reference_paths: params.reference_paths, brand: params.brand,
+        },
+      },
     });
-
-    if (isVeo) {
-      const veoParams: VeoParams = {
-        model, prompt, firstFrame: first, lastFrame: last,
-        referenceImages: refs.length ? refs : undefined,
-        negativePrompt: params.negative_prompt, aspectRatio,
-        resolution: params.resolution, durationSeconds: veoDuration,
-      };
-      runVeoJob(deps, job, () => startVeoGeneration(deps.ai, veoParams));
-    } else {
-      const task = first ? "image_to_video" : refs.length ? "reference_to_video" : "text_to_video";
-      runOmniJob(deps, job, () => generateOmniVideo(deps, {
-        prompt, task, images: first ? [first] : refs, aspectRatio,
-        durationSeconds: params.duration_seconds,
-      }));
-    }
+    const task = params.last_frame || params.reference_paths?.length ? undefined : params.first_frame ? "image_to_video" : "text_to_video";
+    const rolePrefix = params.last_frame ? ROLE_PREFIX.keyframes : params.reference_paths?.length ? ROLE_PREFIX.references : "";
+    runOmniJob(deps, job, () => generateOmniVideo(deps, { prompt: rolePrefix + prompt, task, images, aspectRatio, resolution, durationSeconds }));
     return generatingResponse(deps, job.id, est, { model });
   });
 
-  // ── gemini_extend_video ───────────────────────────────────────────────────
-  server.registerTool("gemini_extend_video", {
-    title: "Extend Video (Veo)",
-    description: `Extend a Veo-GENERATED video by 7 seconds per call (up to 20 extensions, ~148s total, 720p only). The input must be a video this server generated with a veo model within the last 2 days (Google retains the remote copy 48h) — provenance is read from the video's sidecar. Source must be 16:9 (extension is 16:9-only). Cost: 7s at the model's per-second rate (veo: $2.80 → needs confirm_cost).`,
+  // ── media_extend_video ───────────────────────────────────────────────────
+  server.registerTool("media_extend_video", {
+    title: "Extend Video (Omni)",
+    description: `Continue a video by 3-10 seconds per call, up to ${OMNI_MAX_TOTAL_SECONDS}s in total. Returns a job_id immediately.
+Pass session_id or video_path of a clip this server made, or video_path of any local mp4 up to ${OMNI_MAX_UPLOAD_SECONDS}s. Describe what happens next, how the sound carries on, and whether the shot continues or cuts.
+Keeps the source's resolution. Estimated on the added seconds: $0.07/s at 720p.`,
     inputSchema: z.object({
-      video_path: z.string().describe("Path to a Veo-generated mp4 from this server (sidecar required)."),
-      prompt: z.string().min(1).max(2000).describe("What happens in the next 7 seconds."),
+      prompt: z.string().min(1).max(2000).describe("What happens next."),
+      session_id: z.string().optional().describe("Continue the latest video of this session."),
+      video_path: z.string().optional().describe("Local mp4 to continue."),
+      duration_seconds: z.number().int().min(3).max(10).optional().describe(`Seconds to add, default ${OMNI_DEFAULT_SECONDS}.`),
       prefix: z.string().optional(),
       output_dir: z.string().optional(),
       confirm_cost: z.boolean().optional(),
     }).strict(),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   }, async (params) => {
-    const sidecar = await deps.storage.readSidecar(params.video_path);
-    if (!sidecar) return errorResult("No sidecar found next to that video.", "Only videos generated by this server can be extended (the sidecar carries the remote reference).");
-    const srcParams = sidecar.params as { remote_video?: string; resolution?: string; aspect_ratio?: string };
-    const remoteUri = srcParams.remote_video;
-    const model = sidecar.model;
-    if (!remoteUri || !VEO_API_MODELS.has(model) || model === VIDEO_MODELS["veo-lite"].id) {
-      return errorResult("This video can't be extended.", "Extension needs a veo/veo-fast-generated video with a remote reference (veo-lite and omni don't support extension). Note: remote copies expire after ~2 days.");
+    const source = await resolveSource(deps, params);
+    if ("content" in source) return source;
+    const add = params.duration_seconds ?? OMNI_DEFAULT_SECONDS;
+    if (source.totalSeconds !== undefined && source.totalSeconds + add > OMNI_MAX_TOTAL_SECONDS) {
+      const left = OMNI_MAX_TOTAL_SECONDS - source.totalSeconds;
+      return errorResult(`This video is ${source.totalSeconds}s; adding ${add}s passes the ${OMNI_MAX_TOTAL_SECONDS}s limit.`, left >= 3 ? `Use duration_seconds ${left} or less.` : "It can't be extended further. Start a new clip from its last frame.");
     }
-    // Google retains the remote copy ~48h; past that the extend call would just fail upstream.
-    if (Date.now() - Date.parse(sidecar.created) > 48 * 3_600_000) {
-      return errorResult("The remote copy of this video has likely expired (generated over ~2 days ago; Google retains it 48h).", "Re-generate the base video with a veo model, then extend it within 2 days.");
-    }
-    if (srcParams.resolution === "1080p" || srcParams.resolution === "4k") {
-      return errorResult(`Extension is 720p-only; this video was generated at ${srcParams.resolution}.`, "Generate the base video at 720p (the default) to use extension.");
-    }
-    if (srcParams.aspect_ratio && srcParams.aspect_ratio !== "16:9") {
-      return errorResult(`Veo extension only accepts a 16:9 source; this clip is ${srcParams.aspect_ratio}.`, "Generate the base video at 16:9 (aspect_ratio: \"16:9\") to extend it.");
-    }
-    const est = estimateCost({ kind: "video", model, resolution: "720p", durationSeconds: 7 });
+    const resolution = source.resolution ?? "720p";
+    const est = estimateCost({ kind: "video", model: OMNI_ID, resolution, durationSeconds: add });
     const budget = checkBudget(est, params.confirm_cost ?? false, deps.config);
     if (!budget.ok) return errorResult(budget.message);
     const job = await deps.registry.create({
-      kind: "video-veo", model, prompt: params.prompt, estimatedCost: est,
-      meta: { prefix: params.prefix ?? "extended", outputDir: params.output_dir, params: { extends: params.video_path } },
+      kind: "video-omni", model: OMNI_ID, prompt: params.prompt, estimatedCost: est,
+      meta: {
+        prefix: params.prefix ?? "extended", outputDir: params.output_dir,
+        params: {
+          source: source.path, session: params.session_id, resolution, duration_seconds: add,
+          total_seconds: source.totalSeconds === undefined ? undefined : source.totalSeconds + add,
+        },
+      },
     });
-    runVeoJob(deps, job, () => startVeoGeneration(deps.ai, { model, prompt: params.prompt, extendVideoUri: remoteUri, resolution: "720p" }));
+    runOmniJob(deps, job, () => continueVideo(deps, source, {
+      prompt: ROLE_PREFIX.extend + params.prompt, resolution, durationSeconds: add,
+    }), { existingSessionId: params.session_id });
     return generatingResponse(deps, job.id, est);
   });
 
-  // ── gemini_edit_video ─────────────────────────────────────────────────────
-  server.registerTool("gemini_edit_video", {
+  // ── media_edit_video ─────────────────────────────────────────────────────
+  server.registerTool("media_edit_video", {
     title: "Edit Video conversationally (Omni)",
     description: `Edit a video with a text instruction via Gemini Omni — change elements, restyle, adjust audio — preserving unedited content.
-Start: video_path (a local mp4 ≤10s; >3s works best) + instruction → returns session_id.
-Continue: session_id + next instruction (no re-upload). Sessions live ~48h server-side — an older session_id returns "expired"; start fresh with video_path. ~$1.00/edit (10s at $0.10/s). Input uploads via the Files API (up to 120s to process); source videos ≤3s are rejected upstream. Uploading large videos can take a while — keep inputs ≤10s / small files.`,
+Start: video_path (a local mp4 up to ${OMNI_MAX_UPLOAD_SECONDS}s, longer than 3s) + instruction → returns session_id.
+Continue: session_id + next instruction (no re-upload). If the session expired upstream, the last local file is uploaded instead.
+Keep instructions short and end with "Keep everything else the same." Output is 720p, about $0.07 per second of video.`,
     inputSchema: z.object({
       instruction: z.string().min(1).max(2000),
       video_path: z.string().optional().describe("Start a session: local mp4 to edit (4-10s)."),
@@ -377,41 +334,19 @@ Continue: session_id + next instruction (no re-upload). Sessions live ~48h serve
     }).strict(),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   }, async (params) => {
-    if (!params.video_path && !params.session_id) return errorResult("Provide video_path (start) or session_id (continue).");
-    const est = estimateCost({ kind: "video", model: OMNI_ID, resolution: "720p" });
+    const source = await resolveSource(deps, params);
+    if ("content" in source) return source;
+    const est = estimateCost({ kind: "video", model: OMNI_ID, resolution: "720p", durationSeconds: source.totalSeconds ?? OMNI_ASSUMED_SECONDS });
     const budget = checkBudget(est, params.confirm_cost ?? false, deps.config);
     if (!budget.ok) return errorResult(budget.message);
-
-    let previousInteractionId: string | undefined;
-    let inputVideoUri: string | undefined;
-    if (params.session_id) {
-      // A second edit while one is in flight would chain off a stale interaction id and
-      // fork the session — the runner updates lastInteractionId only when the edit lands.
-      const busy = deps.registry.incomplete().some((j) =>
-        j.kind === "video-omni" && (j.meta?.params as { session?: string } | undefined)?.session === params.session_id
-      );
-      if (busy) return errorResult("A previous edit on this session is still running.", "Poll gemini_get_job for the running job, then retry this edit.");
-      const session = deps.sessions.get(params.session_id);
-      if (!session) return errorResult(`Unknown session '${params.session_id}'.`, "Use the session_id returned by a previous edit, or pass video_path to start fresh.");
-      previousInteractionId = session.lastInteractionId;
-    } else {
-      try {
-        // Default 120_000ms timeout — large local videos can legitimately take a while to
-        // reach ACTIVE; the tool description above sets that expectation.
-        // TODO: move this upload inside the background job in a later pass — it currently
-        // blocks the interactive response for the whole upload+processing wait.
-        inputVideoUri = (await uploadFileAndWait(deps.ai, params.video_path as string, "video/mp4")).uri;
-      } catch (err) {
-        return errorResult(`Video upload failed: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
     const job = await deps.registry.create({
       kind: "video-omni", model: OMNI_ID, prompt: params.instruction, estimatedCost: est,
-      meta: { prefix: params.prefix ?? "video-edit", outputDir: params.output_dir, params: { source: params.video_path, session: params.session_id } },
+      meta: {
+        prefix: params.prefix ?? "video-edit", outputDir: params.output_dir,
+        params: { source: source.path, session: params.session_id, resolution: "720p", total_seconds: source.totalSeconds },
+      },
     });
-    runOmniJob(deps, job, () => generateOmniVideo(deps, {
-      prompt: params.instruction, task: "edit", inputVideoUri, previousInteractionId,
-    }), { existingSessionId: params.session_id });
-    return generatingResponse(deps, job.id, est, { note: "The response of gemini_get_job will include the session_id for follow-up edits." });
+    runOmniJob(deps, job, () => continueVideo(deps, source, { prompt: params.instruction, task: "edit" }), { existingSessionId: params.session_id });
+    return generatingResponse(deps, job.id, est, { note: "The response of media_get_job will include the session_id for follow-up edits." });
   });
 }

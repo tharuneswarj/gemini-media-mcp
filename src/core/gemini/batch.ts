@@ -1,5 +1,5 @@
 /**
- * gemini-media-mcp — Batch API for image generation at 50% of interactive pricing.
+ * media-mcp — Batch API for image generation at 50% of interactive pricing.
  *
  * Wire-format notes (confirmed against the installed @google/genai 2.11.0 .d.ts AND
  * https://ai.google.dev/gemini-api/docs/batch-mode, 2026-07-12):

@@ -1,5 +1,5 @@
 /**
- * gemini-media-mcp — Files API helper (upload local media, poll until ACTIVE).
+ * media-mcp — Files API helper (upload local media, poll until ACTIVE).
  * Used to hand large/local inputs (reference images, source video/audio) to the
  * Interactions API and to generateContent-style calls by URI instead of inline base64.
  */

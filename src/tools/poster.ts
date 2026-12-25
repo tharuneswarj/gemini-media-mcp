@@ -1,5 +1,5 @@
 /**
- * gemini-media-mcp — poster-frame extraction (soft ffmpeg dependency, tools layer).
+ * media-mcp — poster-frame extraction (soft ffmpeg dependency, tools layer).
  * Never blocks or throws into callers: absence or failure of ffmpeg just means no poster.
  */
 import { spawnSync } from "node:child_process";

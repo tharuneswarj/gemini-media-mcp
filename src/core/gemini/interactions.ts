@@ -1,5 +1,5 @@
 /**
- * gemini-media-mcp — Interactions API wrapper (image refinement, Omni video, Lyria music).
+ * media-mcp — Interactions API wrapper (image refinement, Omni video, Lyria music).
  *
  * The Interactions API is Google's mid-2026 surface for multi-turn media generation and
  * refinement. The installed SDK (@google/genai 2.11.0) exposes `ai.interactions.create`
@@ -13,6 +13,7 @@
  * All interactions shape assumptions live in THIS ONE FILE so any live-API surprises get
  * fixed here only, never scattered across callers.
  */
+import { INTERRUPTED } from "../errors.js";
 import type { GoogleGenAI } from "@google/genai";
 import type { MediaBlob } from "../../types.js";
 
@@ -24,6 +25,7 @@ export interface InteractionInputPart {
   mimeType?: string;
   data?: string; // base64
   uri?: string; // Files API uri
+  annotations?: Array<Record<string, unknown>>; // text only, e.g. { type: "speech_metadata", style: "cheerful" }
 }
 
 export interface InteractionRequest {
@@ -50,7 +52,7 @@ interface InteractionDeps {
 }
 
 function toRestPart(p: InteractionInputPart): Record<string, unknown> {
-  if (p.type === "text") return { type: "text", text: p.text };
+  if (p.type === "text") return { type: "text", text: p.text, ...(p.annotations ? { annotations: p.annotations } : {}) };
   const part: Record<string, unknown> = { type: p.type, mime_type: p.mimeType };
   if (p.data !== undefined) part.data = p.data;
   if (p.uri !== undefined) part.uri = p.uri;
@@ -95,8 +97,37 @@ function normalize(raw: unknown): InteractionResult {
   };
 }
 
+/** The SDK's interactions errors say only "400 API error occurred"; Google's own message sits in
+ *  `body`. classifyGeminiError() matches on message text, so surface the real one. */
+function withUpstreamMessage(err: unknown): unknown {
+  const { body, statusCode } = (err ?? {}) as { body?: unknown; statusCode?: number };
+  if (typeof body !== "string") return err;
+  try {
+    const parsed = JSON.parse(body);
+    const upstream = (Array.isArray(parsed) ? parsed[0] : parsed)?.error;
+    if (!upstream?.message) return err;
+    return new Error(`HTTP ${statusCode} ${upstream.status ?? upstream.code ?? ""}: ${upstream.message}`, { cause: err });
+  } catch {
+    return err;
+  }
+}
+
+/** Failures that happen before the request reaches Google, so sending it again cannot bill twice. */
+const NEVER_SENT = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "UND_ERR_CONNECT_TIMEOUT"]);
+
+/** Every interaction is a paid generation. If the connection drops or times out after the request
+ *  was sent, Google may still finish and bill it, so that failure must not look retryable. */
+function markInterrupted(err: unknown): unknown {
+  let connectionLost = false;
+  for (let e = err as { name?: string; message?: string; code?: string; cause?: unknown } | undefined, i = 0; e && i < 6; e = e.cause as typeof e, i++) {
+    if (e.code && NEVER_SENT.has(e.code)) return err;
+    if (/^(ConnectionError|RequestTimeoutError|TimeoutError)$/.test(e.name ?? "") || /fetch failed|terminated|ECONNRESET|socket/i.test(`${e.message} ${e.code}`)) connectionLost = true;
+  }
+  return connectionLost ? new Error(`${INTERRUPTED}: ${err instanceof Error ? err.message : String(err)}`, { cause: err }) : err;
+}
+
 export async function createInteraction(deps: InteractionDeps, req: InteractionRequest): Promise<InteractionResult> {
-  const sdkInteractions = (deps.ai as unknown as { interactions?: { create?: (r: unknown) => Promise<unknown> } })
+  const sdkInteractions = (deps.ai as unknown as { interactions?: { create?: (r: unknown, o?: unknown) => Promise<unknown> } })
     .interactions;
 
   // The Interactions surface is snake_case end-to-end (unlike the rest of the SDK) — one body
@@ -109,23 +140,23 @@ export async function createInteraction(deps: InteractionDeps, req: InteractionR
   if (req.responseFormat) body.response_format = req.responseFormat;
   if (req.generationConfig) body.generation_config = req.generationConfig;
 
+  // The SDK resends up to 4 times by default, dropped connections included; retrying is this server's decision.
   if (typeof sdkInteractions?.create === "function") {
-    const raw = await sdkInteractions.create(body);
-    return normalize(raw);
+    try {
+      return normalize(await sdkInteractions.create(body, { retries: { strategy: "none" } }));
+    } catch (err) {
+      throw markInterrupted(withUpstreamMessage(err));
+    }
   }
 
   // REST fallback. 120s: media generation (video/music) can legitimately run long.
-  // AbortSignal.timeout is available Node 17.3+ (target is Node 18+). Its rejection is a
-  // DOMException named "TimeoutError" whose message contains "timeout" — classifyGeminiError
-  // maps that to kind "network" (retryable), which is the desired behavior here: callers'
-  // retry loops (tools/video.ts's `retrying`, tools/audio.ts) should treat a stuck fetch the
-  // same as any other transient network failure.
+  // A timeout is ambiguous (Google may still finish), so markInterrupted() stops it being retried.
   const resp = await fetch(`${REST_BASE}/interactions`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-goog-api-key": deps.apiKey },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(120_000),
-  });
+  }).catch((err: unknown) => { throw markInterrupted(err); });
   if (!resp.ok) {
     throw new Error(`Interactions API HTTP ${resp.status}: ${await resp.text()}`);
   }
@@ -133,8 +164,7 @@ export async function createInteraction(deps: InteractionDeps, req: InteractionR
 }
 
 /** Download a Files-API/interactions output URI (requires the API key header).
- *  120s timeout: downloads can be large (video). See the createInteraction REST fallback
- *  above for why a timeout here surfaces as a retryable "network" classified error. */
+ *  120s timeout: downloads can be large (video). A failed download is free to retry. */
 export async function downloadFromUri(apiKey: string, uri: string): Promise<Buffer> {
   const resp = await fetch(uri, { headers: { "x-goog-api-key": apiKey }, signal: AbortSignal.timeout(120_000) });
   if (!resp.ok) throw new Error(`Download HTTP ${resp.status}: ${await resp.text()}`);
