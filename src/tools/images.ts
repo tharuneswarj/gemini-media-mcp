@@ -7,7 +7,7 @@ import { checkBudget, estimateCost, fitCountToBudget, formatCost } from "../core
 import { generateImageContent, refineImage } from "../core/gemini/images.js";
 import { enhancePrompt } from "../core/gemini/prompt-enhancer.js";
 import { uploadFileAndWait } from "../core/gemini/files.js";
-import { completeResponse, errorResult, genErrorResult, jsonBlock, runInteractiveImage, saveResult, withRetries } from "./shared.js";
+import { errorResult, generateWithRetries, jsonBlock, runInteractiveImage, saveResult, startJob } from "./shared.js";
 import type { ImageResolution } from "../constants.js";
 import { CARD_META } from "./card.js";
 
@@ -107,19 +107,14 @@ Prompting: describe the scene narratively (subject, camera, lighting, mood); sta
       if (e.enhanced) promptNote = { enhanced_prompt: prompt };
     }
 
-    let videoFileUri: string | undefined;
-    if (params.video_path) {
-      try {
-        // 40s cap: the upload must leave room inside the 50s interactive window for generation.
-        videoFileUri = (await uploadFileAndWait(deps.ai, params.video_path, videoMimeFromPath(params.video_path), 40_000)).uri;
-      } catch (err) {
-        return errorResult(`Video upload failed: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
-
     const opts = { model, aspectRatio: merged.aspect_ratio, resolution: merged.resolution, thinkingLevel: params.thinking_level, background };
+    let videoFileUri: string | undefined;
     return runInteractiveImage(deps, {
-      makePromise: () => generateImageContent(deps, { prompt, videoFileUri }, opts),
+      makePromise: async () => {
+        // Uploading is free, and part of the job so a slow one can't use up the reply window.
+        videoFileUri ??= params.video_path && (await uploadFileAndWait(deps, params.video_path, videoMimeFromPath(params.video_path))).uri;
+        return generateImageContent(deps, { prompt, videoFileUri }, opts);
+      },
       prefix: merged.prefix ?? "gemini",
       outputDir: merged.output_dir,
       prompt, model, estimatedCost: est,
@@ -260,22 +255,15 @@ max_budget (USD) trims the count to fit — e.g. 4 lite drafts under $0.15. For 
         meta: { prefix: `${merged.prefix ?? "variant"}`, variantIndex: i, outputDir: merged.output_dir, params: { aspect_ratio: merged.aspect_ratio, resolution: merged.resolution, background } },
       });
       jobIds.push(job.id);
-      void deps.registry.update(job.id, { state: "running" }).then(() =>
-        withRetries(deps, () => generateImageContent(deps, { prompt: merged.prompt }, opts))
-          .then(async (result) => {
-            if (result.success) {
-              const saved = await saveResult(deps, result, {
-                kind: "image", prefix: merged.prefix ?? "variant", outputDir: merged.output_dir,
-                params: { aspect_ratio: merged.aspect_ratio, resolution: merged.resolution, background, variant: i + 1 },
-                estimatedCost: unit, jobId: job.id, variantIndex: i,
-              });
-              await deps.registry.update(job.id, { state: "complete", outputs: saved.map((s) => s.filePath) });
-            } else {
-              await deps.registry.update(job.id, { state: "failed", error: result.error });
-            }
-          })
-          .catch(async (err) => { await deps.registry.update(job.id, { state: "failed", error: { kind: "unknown", message: String(err), guidance: "Re-run." } }); })
-      ).catch((e) => console.error(`[background] ${job.id} finalize failed: ${e}`)); // also catches the outer running-state update rejecting
+      await startJob(deps, job, async () => {
+        const result = await generateWithRetries(deps, job.id, () => generateImageContent(deps, { prompt: merged.prompt }, opts));
+        const saved = await saveResult(deps, result, {
+          kind: "image", prefix: merged.prefix ?? "variant", outputDir: merged.output_dir,
+          params: { aspect_ratio: merged.aspect_ratio, resolution: merged.resolution, background, variant: i + 1 },
+          estimatedCost: unit, jobId: job.id, variantIndex: i,
+        });
+        return { outputs: saved.map((f) => f.filePath) };
+      });
     }
     return {
       content: [jsonBlock({
@@ -311,7 +299,7 @@ If the upstream session expires, the tool automatically restarts from the last o
     if (typeof merged === "string") return errorResult(merged);
     // Continuation turns run on the SESSION's model (refineImage chains it regardless of the
     // model param) — price and record against that, not whatever the caller passed this turn.
-    const sessionModel = params.session_id ? deps.sessions.get(params.session_id)?.model : undefined;
+    const sessionModel = params.session_id ? (await deps.sessions.get(params.session_id))?.model : undefined;
     const picked = pickModel(merged, { model: sessionModel ?? params.model, background: params.background });
     if (typeof picked === "string") return errorResult(picked);
     const { background } = picked;
@@ -322,40 +310,30 @@ If the upstream session expires, the tool automatically restarts from the last o
     const budget = checkBudget(est, params.confirm_cost ?? false, deps.config);
     if (!budget.ok) return errorResult(budget.message);
 
-    const job = await deps.registry.create({ kind: "image-bg", model, prompt: params.instruction, estimatedCost: est });
-    await deps.registry.update(job.id, { state: "running" });
-    const { result, interactionModel, startedFresh } = await refineImage(deps, {
-      sessionId: params.session_id, imagePath: params.image_path,
-      instruction: merged.prompt, aspectRatio: merged.aspect_ratio, resolution: merged.resolution, background, model,
-    });
-    if (!result.success) {
-      await deps.registry.update(job.id, { state: "failed", error: result.error });
-      return genErrorResult(result);
-    }
-    const saved = await saveResult(deps, result, {
-      kind: "image", prefix: merged.prefix ?? "refined", outputDir: merged.output_dir,
+    let sessionModelUsed = model, startedFresh = false;
+    return runInteractiveImage(deps, {
+      makePromise: async () => {
+        const r = await refineImage(deps, {
+          sessionId: params.session_id, imagePath: params.image_path,
+          instruction: merged.prompt, aspectRatio: merged.aspect_ratio, resolution: merged.resolution, background, model,
+        });
+        sessionModelUsed = r.interactionModel;
+        startedFresh = r.startedFresh;
+        return r.result;
+      },
+      prefix: merged.prefix ?? "refined", outputDir: merged.output_dir,
+      prompt: params.instruction, model, estimatedCost: est,
       params: { aspect_ratio: merged.aspect_ratio, resolution: merged.resolution, background, refinement: true },
-      estimatedCost: est, jobId: job.id,
-    });
-    let sessionId = params.session_id;
-    if (result.interactionId) {
-      if (sessionId && !startedFresh) {
-        await deps.sessions.update(sessionId, { lastInteractionId: result.interactionId, lastOutputPath: saved[0].filePath });
-      } else {
-        sessionId = (await deps.sessions.create({
-          model: interactionModel, mediaKind: "image",
-          lastInteractionId: result.interactionId, lastOutputPath: saved[0].filePath,
-        })).sessionId;
-      }
-    }
-    // sessionId lands in job meta so a lost response is recoverable via media_get_job.
-    await deps.registry.update(job.id, {
-      state: "complete", outputs: saved.map((s) => s.filePath),
-      meta: { ...deps.registry.get(job.id)?.meta, sessionId },
-    });
-    return completeResponse(deps, {
-      result, saved, estimatedCost: est,
-      extra: { job_id: job.id, session_id: sessionId, started_fresh: startedFresh || undefined },
+      // The session id lands in the job, so a lost response is recoverable via media_get_job.
+      after: async ({ interactionId }, saved) => {
+        let sessionId = params.session_id;
+        if (interactionId) {
+          const last = { lastInteractionId: interactionId, lastOutputPath: saved[0].filePath };
+          if (sessionId && !startedFresh) await deps.sessions.update(sessionId, last);
+          else sessionId = (await deps.sessions.create({ model: sessionModelUsed, mediaKind: "image", ...last })).sessionId;
+        }
+        return { sessionId, startedFresh: startedFresh || undefined };
+      },
     });
   });
 }

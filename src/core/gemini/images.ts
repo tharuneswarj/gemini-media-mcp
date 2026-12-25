@@ -257,7 +257,7 @@ export async function refineImage(
   };
 
   if (args.sessionId) {
-    const session = deps.sessions.get(args.sessionId);
+    const session = await deps.sessions.get(args.sessionId);
     if (!session) {
       return {
         result: {

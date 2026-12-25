@@ -8,17 +8,18 @@
  */
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import type { Deps, JobRecord, MediaBlob, Sidecar } from "../types.js";
+import type { Deps, JobRecord, MediaBlob } from "../types.js";
+import type { MediaSource } from "../core/storage/types.js";
 import { OMNI_ASSUMED_SECONDS, OMNI_DEFAULT_SECONDS, OMNI_MAX_KEYFRAME_SECONDS, OMNI_MAX_TOTAL_SECONDS, OMNI_MAX_UPLOAD_SECONDS, VIDEO_ASPECT_RATIOS, VIDEO_MAX_REFERENCE_IMAGES, VIDEO_MODELS, resolveModel } from "../constants.js";
 import type { VideoResolution } from "../constants.js";
 import { applyBrand } from "../config.js";
 import { checkBudget, estimateCost, formatCost } from "../core/cost.js";
 import { classifyGeminiError, isRetryable } from "../core/errors.js";
 import { uploadFileAndWait } from "../core/gemini/files.js";
-import { downloadFromUri } from "../core/gemini/interactions.js";
+import { openDownload } from "../core/gemini/interactions.js";
 import { generateOmniVideo, ROLE_PREFIX, type OmniParams, type OmniResult } from "../core/gemini/video-omni.js";
 import { enhancePrompt } from "../core/gemini/prompt-enhancer.js";
-import { errorResult, jsonBlock, type ToolResult } from "./shared.js";
+import { errorResult, jsonBlock, startJob, type ToolResult } from "./shared.js";
 import { CARD_META } from "./card.js";
 
 const OMNI_ID = VIDEO_MODELS.omni.id;
@@ -43,81 +44,38 @@ export async function retrying<T>(deps: Deps, jobId: string, fn: () => Promise<T
   throw lastErr;
 }
 
-async function saveVideoOutput(
-  deps: Deps, job: JobRecord, bytes: Buffer,
-  extra: { remoteVideoUri?: string; interactionId?: string; sessionId?: string; outputTokens?: number }
-): Promise<{ filePath: string; sidecar: Sidecar }> {
-  const meta = (job.meta ?? {}) as { prefix?: string; outputDir?: string; params?: Record<string, unknown> };
-  const saved = await deps.storage.saveMedia({
-    bytes, mimeType: "video/mp4", kind: "video",
-    prefix: meta.prefix ?? "video", outputDir: meta.outputDir,
-  });
-  const sidecar: Sidecar = {
-    prompt: job.prompt, model: job.model,
-    params: { ...(meta.params ?? {}), remote_video: extra.remoteVideoUri, interaction_id: extra.interactionId, output_tokens: extra.outputTokens },
-    estimated_cost: job.estimatedCost, created: new Date().toISOString(),
-    job_id: job.id, session_id: extra.sessionId,
-  };
-  await deps.storage.writeSidecar(saved.filePath, sidecar);
-  await deps.registry.update(job.id, { state: "complete", outputs: [saved.filePath] });
-  console.error(`[background] ${job.id} video saved: ${saved.filename}`);
-  // Returned so callers that mint a session AFTER saving (runOmniJob) can rewrite the sidecar with the session id.
-  return { filePath: saved.filePath, sidecar };
-}
+/** Omni interaction → (inline | uri download) → save, and a session for edits and extensions. */
+async function startOmniJob(deps: Deps, job: JobRecord, make: () => Promise<OmniResult>, existingSessionId?: string): Promise<void> {
+  await startJob(deps, job, async () => {
+    const result = await retrying(deps, job.id, make);
+    const meta = (job.meta ?? {}) as { prefix?: string; outputDir?: string; params?: Record<string, unknown> };
+    const save = (bytes: MediaSource) => deps.storage.saveMedia({ bytes, mimeType: "video/mp4", kind: "video", prefix: meta.prefix ?? "video", outputDir: meta.outputDir });
+    const inline = result.media[0], uri = result.fileUris[0];
+    if (!inline && !uri) throw new Error(result.text ?? "Omni returned no video (possibly filtered).");
+    const { filePath } = inline
+      ? await save(Buffer.from(inline.base64Data, "base64"))
+      : await retrying(deps, job.id, async () => save(await openDownload(deps.config.apiKey, uri)));
 
-async function failJob(deps: Deps, jobId: string, err: unknown): Promise<void> {
-  const classified = classifyGeminiError(err);
-  await deps.registry.update(jobId, { state: "failed", error: classified });
-  console.error(`[background] ${jobId} failed: ${classified.message}`);
-}
-
-/** Background runner: Omni interaction → (inline | uri download) → save (+ session for edits). */
-export function runOmniJob(
-  deps: Deps, job: JobRecord,
-  make: () => Promise<OmniResult>,
-  sessionSeed?: { existingSessionId?: string }
-): void {
-  void (async () => {
-    try {
-      await deps.registry.update(job.id, { state: "running" });
-      const result = await retrying(deps, job.id, make);
-      let bytes: Buffer;
-      if (result.media[0]) {
-        bytes = Buffer.from(result.media[0].base64Data, "base64");
-      } else if (result.fileUris[0]) {
-        bytes = await retrying(deps, job.id, () => downloadFromUri(deps.config.apiKey, result.fileUris[0]));
-      } else {
-        throw new Error(result.text ?? "Omni returned no video (possibly filtered).");
-      }
-      let sessionId = sessionSeed?.existingSessionId;
-      const { filePath: savedPath, sidecar } = await saveVideoOutput(deps, job, bytes, {
-        interactionId: result.interactionId, sessionId, outputTokens: result.outputTokens,
-      });
-      if (result.interactionId) {
-        if (sessionId && deps.sessions.get(sessionId)) {
-          await deps.sessions.update(sessionId, { lastInteractionId: result.interactionId, lastOutputPath: savedPath });
-        } else {
-          sessionId = (await deps.sessions.create({
-            model: OMNI_ID, mediaKind: "video",
-            lastInteractionId: result.interactionId, lastOutputPath: savedPath,
-          })).sessionId;
-          // Re-read live meta: `job` was captured at launch and may be stale by now.
-          await deps.registry.update(job.id, { meta: { ...deps.registry.get(job.id)?.meta, sessionId } });
-          // The sidecar was written before this session existed — rewrite it so the file on disk
-          // carries the session id too (media_list_media/sidecar readers see it, not just the job).
-          await deps.storage.writeSidecar(savedPath, { ...sidecar, session_id: sessionId });
-        }
-      }
-    } catch (err) {
-      await failJob(deps, job.id, err);
+    let sessionId = existingSessionId;
+    if (result.interactionId) {
+      const last = { lastInteractionId: result.interactionId, lastOutputPath: filePath };
+      if (sessionId && (await deps.sessions.get(sessionId))) await deps.sessions.update(sessionId, last);
+      else sessionId = (await deps.sessions.create({ model: OMNI_ID, mediaKind: "video", ...last })).sessionId;
     }
-  })().catch((e) => console.error(`[background] ${job.id} runner crashed: ${e}`));
+    await deps.storage.writeSidecar(filePath, {
+      prompt: job.prompt, model: job.model,
+      params: { ...meta.params, interaction_id: result.interactionId, output_tokens: result.outputTokens },
+      estimated_cost: job.estimatedCost, created: new Date().toISOString(),
+      job_id: job.id, session_id: sessionId,
+    });
+    return { outputs: [filePath], meta: { sessionId } };
+  });
 }
 
 /** Omni jobs have no remote reference to resume from, so a restart fails them honestly.
  *  "video-veo" jobs can only come from a v2.0 ledger; Google shut Veo down on 2026-10-22. */
-export function failOrphanedVideoJobs(deps: Deps): void {
-  for (const job of deps.registry.incomplete()) {
+export async function failOrphanedVideoJobs(deps: Deps): Promise<void> {
+  for (const job of await deps.registry.incomplete()) {
     if (job.kind !== "video-veo" && job.kind !== "video-omni") continue;
     const message = job.kind === "video-veo"
       ? "Google shut down the Veo models on 2026-10-22, so this job can no longer finish."
@@ -144,11 +102,11 @@ async function resolveSource(deps: Deps, args: { session_id?: string; video_path
   if (args.session_id) {
     // A second job on a running session would chain off a stale interaction id and fork the
     // session: the runner updates lastInteractionId only when its video lands.
-    const busy = deps.registry.incomplete().some((j) =>
+    const busy = (await deps.registry.incomplete()).some((j) =>
       j.kind === "video-omni" && (j.meta?.params as { session?: string } | undefined)?.session === args.session_id
     );
     if (busy) return errorResult("Another job on this session is still running.", "Poll media_get_job for it, then retry.");
-    const session = deps.sessions.get(args.session_id);
+    const session = await deps.sessions.get(args.session_id);
     if (!session) return errorResult(`Unknown session '${args.session_id}'.`, "Use the session_id returned by an earlier video job, or pass video_path.");
     if (session.mediaKind !== "video") return errorResult(`Session '${args.session_id}' is an image session.`, "Use media_refine_image for it.");
     previousInteractionId = session.lastInteractionId;
@@ -170,7 +128,7 @@ async function continueVideo(deps: Deps, source: VideoSource, req: Omit<OmniPara
       if (classifyGeminiError(err).kind !== "expired_session" || !source.path || tooLong) throw err;
     }
   }
-  const inputVideoUri = (await uploadFileAndWait(deps.ai, source.path as string, "video/mp4")).uri;
+  const inputVideoUri = (await uploadFileAndWait(deps, source.path as string, "video/mp4")).uri;
   return generateOmniVideo(deps, { ...req, inputVideoUri });
 }
 
@@ -271,7 +229,7 @@ Generations return a session (visible via media_get_job) usable with media_edit_
     });
     const task = params.last_frame || params.reference_paths?.length ? undefined : params.first_frame ? "image_to_video" : "text_to_video";
     const rolePrefix = params.last_frame ? ROLE_PREFIX.keyframes : params.reference_paths?.length ? ROLE_PREFIX.references : "";
-    runOmniJob(deps, job, () => generateOmniVideo(deps, { prompt: rolePrefix + prompt, task, images, aspectRatio, resolution, durationSeconds }));
+    await startOmniJob(deps, job, () => generateOmniVideo(deps, { prompt: rolePrefix + prompt, task, images, aspectRatio, resolution, durationSeconds }));
     return generatingResponse(deps, job.id, est, { model });
   });
 
@@ -314,9 +272,9 @@ Keeps the source's resolution. Estimated on the added seconds: $0.07/s at 720p.`
         },
       },
     });
-    runOmniJob(deps, job, () => continueVideo(deps, source, {
+    await startOmniJob(deps, job, () => continueVideo(deps, source, {
       prompt: ROLE_PREFIX.extend + params.prompt, resolution, durationSeconds: add,
-    }), { existingSessionId: params.session_id });
+    }), params.session_id);
     return generatingResponse(deps, job.id, est);
   });
 
@@ -350,7 +308,7 @@ Keep instructions short and end with "Keep everything else the same." Output is 
         params: { source: source.path, session: params.session_id, resolution: "720p", total_seconds: source.totalSeconds },
       },
     });
-    runOmniJob(deps, job, () => continueVideo(deps, source, { prompt: params.instruction, task: "edit" }), { existingSessionId: params.session_id });
+    await startOmniJob(deps, job, () => continueVideo(deps, source, { prompt: params.instruction, task: "edit" }), params.session_id);
     return generatingResponse(deps, job.id, est, { note: "The response of media_get_job will include the session_id for follow-up edits." });
   });
 }

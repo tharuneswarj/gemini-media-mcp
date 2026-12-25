@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import type { MediaKind, MediaListing, SavedMedia, Sidecar } from "../../types.js";
-import type { SaveMediaInput, StorageAdapter } from "./types.js";
+import type { SaveMediaInput, StateFiles, StorageAdapter } from "./types.js";
 
 const EXT_FROM_MIME: Record<string, string> = {
   "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif",
@@ -25,7 +25,7 @@ function timestamp(): string {
   return new Date().toISOString().replace(/[:.]/g, "-").replace("T", "_").slice(0, 23);
 }
 
-export class LocalDiskStorage implements StorageAdapter {
+export class LocalDiskStorage implements StorageAdapter, StateFiles {
   constructor(readonly rootDir: string) {}
 
   private ensure(dir: string): void {
@@ -37,6 +37,7 @@ export class LocalDiskStorage implements StorageAdapter {
   }
 
   async saveMedia(input: SaveMediaInput): Promise<SavedMedia> {
+    const bytes = input.bytes instanceof Response ? Buffer.from(await input.bytes.arrayBuffer()) : input.bytes;
     const dir = input.outputDir ?? path.join(this.rootDir, KIND_DIRS[input.kind]);
     this.ensure(dir);
     const ext = EXT_FROM_MIME[input.mimeType] ?? "bin";
@@ -48,7 +49,7 @@ export class LocalDiskStorage implements StorageAdapter {
     let filePath = path.join(dir, filename);
     for (let v = 2; ; v++) {
       try {
-        await fsp.writeFile(filePath, input.bytes, { flag: "wx" });
+        await fsp.writeFile(filePath, bytes, { flag: "wx" });
         break;
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
@@ -90,6 +91,10 @@ export class LocalDiskStorage implements StorageAdapter {
     } catch {
       return null;
     }
+  }
+
+  async uploadSource(filePath: string): Promise<string | null> {
+    return fs.existsSync(filePath) ? filePath : null;
   }
 
   async readRange(filePath: string, offset: number, length: number): Promise<{ bytes: Buffer; size: number; mimeType: string } | null> {

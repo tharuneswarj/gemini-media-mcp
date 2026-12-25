@@ -164,10 +164,14 @@ export async function createInteraction(deps: InteractionDeps, req: InteractionR
   return normalize(await resp.json());
 }
 
-/** Download a Files-API/interactions output URI (requires the API key header).
+/** Open a Files-API/interactions output URI (requires the API key header).
  *  120s timeout: downloads can be large (video). A failed download is free to retry. */
-export async function downloadFromUri(apiKey: string, uri: string): Promise<Buffer> {
+export async function openDownload(apiKey: string, uri: string): Promise<Response> {
   const resp = await fetch(uri, { headers: { "x-goog-api-key": apiKey }, signal: AbortSignal.timeout(120_000) });
   if (!resp.ok) throw new Error(`Download HTTP ${resp.status}: ${await resp.text()}`);
-  return Buffer.from(await resp.arrayBuffer());
+  return resp;
+}
+
+export async function downloadFromUri(apiKey: string, uri: string): Promise<Buffer> {
+  return Buffer.from(await (await openDownload(apiKey, uri)).arrayBuffer());
 }

@@ -9,6 +9,13 @@ import type { ClassifiedError, ErrorKind } from "../types.js";
 /** Prefix put on a paid request whose connection was lost after it was sent. */
 export const INTERRUPTED = "Connection lost during generation";
 
+/** Carries an error that is already classified through code that only sees thrown errors. */
+export class JobError extends Error {
+  constructor(readonly classified: ClassifiedError) {
+    super(classified.message);
+  }
+}
+
 const RETRYABLE: ReadonlySet<ErrorKind> = new Set(["overloaded", "quota", "network"]);
 
 export function isRetryable(kind: ErrorKind): boolean {
@@ -24,6 +31,7 @@ export function isRetryable(kind: ErrorKind): boolean {
 // counts as safety when paired with "content" or "filter"; explicit markers
 // (SAFETY, PROHIBITED*, RECITATION) match on their own.
 export function classifyGeminiError(err: unknown): ClassifiedError {
+  if (err instanceof JobError) return err.classified;
   const message = err instanceof Error ? err.message : String(err);
   const m = message.toLowerCase();
 

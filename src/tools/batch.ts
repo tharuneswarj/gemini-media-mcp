@@ -13,105 +13,93 @@
  */
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import type { Deps, JobRecord } from "../types.js";
+import type { Deps } from "../types.js";
 import { BATCH_POLL_DEADLINE_MS, BATCH_POLL_INTERVAL_MS, resolveModel, type ImageResolution, unsupportedResolution } from "../constants.js";
 import { checkBudget, estimateCost, fitCountToBudget, formatCost } from "../core/cost.js";
 import { classifyGeminiError, isRetryable } from "../core/errors.js";
 import { extractBatchImages, getBatchStatus, submitImageBatch, type BatchItem, type BatchStatus } from "../core/gemini/batch.js";
 import { errorResult, jsonBlock } from "./shared.js";
 
-/** Background poller: check once a minute, save all images on success (or partial success —
- *  extractBatchImages already reports per-item errors for anything that failed). Resumable via remoteRef. */
-export function runBatchJob(deps: Deps, job: JobRecord): void {
-  void (async () => {
-    try {
-      const name = job.remoteRef;
-      if (!name) throw new Error("Batch job has no remote name.");
-      // Anchored to job CREATION, not poller start — a resumed poller after a restart
-      // inherits the original 26h budget instead of getting a fresh one.
-      const deadline = new Date(job.created).getTime() + BATCH_POLL_DEADLINE_MS;
-      for (;;) {
-        // Deliberately avoids "timeout"/"deadline" — those words would make
-        // classifyGeminiError mislabel this permanent give-up as a retryable error.
-        if (Date.now() > deadline) {
-          throw new Error(`Batch job ${name} still not finished after 26 hours — giving up on this poller. Check the batch in AI Studio; re-submit if needed.`);
-        }
-        await new Promise((r) => setTimeout(r, BATCH_POLL_INTERVAL_MS));
-        let status: BatchStatus;
-        try {
-          status = await getBatchStatus(deps.ai, name);
-        } catch (err) {
-          // A single 503/network blip across ~1,560 polls must not fail the job locally
-          // while the paid batch completes upstream. The deadline still bounds total time.
-          if (isRetryable(classifyGeminiError(err).kind)) {
-            console.error(`[batch] ${job.id} poll failed (retryable), retrying next tick: ${err}`);
-            continue;
-          }
-          throw err;
-        }
-        if (!status.done) continue;
-        if (!status.succeeded) {
-          throw new Error(`Batch ended in ${status.state}: ${status.raw.error?.message ?? "no detail"}`);
-        }
-
-        const meta = (job.meta ?? {}) as { prefix?: string; outputDir?: string; prompts?: string[] };
-        const outputs: string[] = [];
-        const failures: Array<{ index: number; error: string }> = [];
-        for (const item of extractBatchImages(status.raw)) {
-          if (!item.media.length) {
-            failures.push({ index: item.index, error: item.error ?? "unknown" });
-            console.error(`[batch] ${job.id} item ${item.index} failed: ${item.error}`);
-            continue;
-          }
-          // Save EVERY image the item returned — multi-image per prompt is rare but real.
-          for (let i = 0; i < item.media.length; i++) {
-            const blob = item.media[i];
-            const saved = await deps.storage.saveMedia({
-              bytes: Buffer.from(blob.base64Data, "base64"),
-              mimeType: blob.mimeType, kind: "image",
-              prefix: `${meta.prefix ?? "batch"}-${String(item.index + 1).padStart(2, "0")}`,
-              outputDir: meta.outputDir,
-              index: item.media.length > 1 ? i : undefined,
-            });
-            await deps.storage.writeSidecar(saved.filePath, {
-              prompt: meta.prompts?.[item.index] ?? job.prompt, model: job.model,
-              params: { batch: true, batch_index: item.index },
-              estimated_cost: job.estimatedCost / Math.max(1, meta.prompts?.length ?? 1),
-              created: new Date().toISOString(), job_id: job.id,
-            });
-            outputs.push(saved.filePath);
-          }
-        }
-        // Persist per-item failures so media_get_job can surface them (Task 14).
-        const liveMeta = { ...deps.registry.get(job.id)?.meta, failures };
-        if (outputs.length === 0) {
-          await deps.registry.update(job.id, {
-            state: "failed", meta: liveMeta,
-            error: {
-              kind: "unknown",
-              message: "Batch finished but produced no images — all items failed or were filtered; see meta.failures.",
-              guidance: "Check meta.failures for per-item errors; rephrase filtered prompts and re-submit.",
-            },
-          });
-          return;
-        }
-        await deps.registry.update(job.id, { state: "complete", outputs, meta: liveMeta });
-        console.error(`[batch] ${job.id} complete: ${outputs.length} images saved, ${failures.length} item(s) failed of ${meta.prompts?.length ?? "?"}.`);
-        return;
-      }
-    } catch (err) {
-      await deps.registry.update(job.id, { state: "failed", error: classifyGeminiError(err) });
+/** Look at a batch once. Returns true when there is nothing left to wait for. Saves all images on success
+ *  or partial success (extractBatchImages reports per-item errors for anything that failed). */
+export async function checkBatch(deps: Deps, jobId: string): Promise<boolean> {
+  const job = await deps.registry.get(jobId);
+  if (!job || job.state === "complete" || job.state === "failed") return true;
+  try {
+    const name = job.remoteRef;
+    if (!name) throw new Error("Batch job has no remote name.");
+    // Anchored to job CREATION, so a poller resumed after a restart inherits the original 26h budget.
+    // The message deliberately avoids "timeout"/"deadline" — those words would make
+    // classifyGeminiError mislabel this permanent give-up as a retryable error.
+    if (Date.now() > new Date(job.created).getTime() + BATCH_POLL_DEADLINE_MS) {
+      throw new Error(`Batch job ${name} still not finished after 26 hours — giving up on it. Check the batch in AI Studio; re-submit if needed.`);
     }
-  })().catch((e) => console.error(`[background] ${job.id} runner crashed: ${e}`));
+    let status: BatchStatus;
+    try {
+      status = await getBatchStatus(deps.ai, name);
+    } catch (err) {
+      // A single 503/network blip must not fail the job locally while the paid batch completes upstream.
+      if (!isRetryable(classifyGeminiError(err).kind)) throw err;
+      console.error(`[batch] ${job.id} poll failed (retryable), retrying next tick: ${err}`);
+      return false;
+    }
+    if (!status.done) return false;
+    if (!status.succeeded) throw new Error(`Batch ended in ${status.state}: ${status.raw.error?.message ?? "no detail"}`);
+
+    const meta = (job.meta ?? {}) as { prefix?: string; outputDir?: string; prompts?: string[] };
+    const outputs: string[] = [];
+    const failures: Array<{ index: number; error: string }> = [];
+    for (const item of extractBatchImages(status.raw)) {
+      if (!item.media.length) {
+        failures.push({ index: item.index, error: item.error ?? "unknown" });
+        console.error(`[batch] ${job.id} item ${item.index} failed: ${item.error}`);
+        continue;
+      }
+      // Save EVERY image the item returned — multi-image per prompt is rare but real.
+      for (let i = 0; i < item.media.length; i++) {
+        const blob = item.media[i];
+        const saved = await deps.storage.saveMedia({
+          bytes: Buffer.from(blob.base64Data, "base64"),
+          mimeType: blob.mimeType, kind: "image",
+          prefix: `${meta.prefix ?? "batch"}-${String(item.index + 1).padStart(2, "0")}`,
+          outputDir: meta.outputDir,
+          index: item.media.length > 1 ? i : undefined,
+        });
+        await deps.storage.writeSidecar(saved.filePath, {
+          prompt: meta.prompts?.[item.index] ?? job.prompt, model: job.model,
+          params: { batch: true, batch_index: item.index },
+          estimated_cost: job.estimatedCost / Math.max(1, meta.prompts?.length ?? 1),
+          created: new Date().toISOString(), job_id: job.id,
+        });
+        outputs.push(saved.filePath);
+      }
+    }
+    // Persist per-item failures so media_get_job can surface them.
+    const liveMeta = { ...job.meta, failures };
+    await deps.registry.update(job.id, outputs.length ? { state: "complete", outputs, meta: liveMeta } : {
+      state: "failed", meta: liveMeta,
+      error: {
+        kind: "unknown",
+        message: "Batch finished but produced no images — all items failed or were filtered; see meta.failures.",
+        guidance: "Check meta.failures for per-item errors; rephrase filtered prompts and re-submit.",
+      },
+    });
+    console.error(`[batch] ${job.id} done: ${outputs.length} images saved, ${failures.length} item(s) failed of ${meta.prompts?.length ?? "?"}.`);
+  } catch (err) {
+    await deps.registry.update(job.id, { state: "failed", error: classifyGeminiError(err) });
+  }
+  return true;
 }
 
+const pollBatch = (deps: Deps, jobId: string) => deps.runner.poll(jobId, () => checkBatch(deps, jobId), BATCH_POLL_INTERVAL_MS);
+
 /** Startup resume: re-attach pollers to batch jobs (the batch job name survives a restart). */
-export function resumeBatchJobs(deps: Deps): void {
-  for (const job of deps.registry.incomplete()) {
+export async function resumeBatchJobs(deps: Deps): Promise<void> {
+  for (const job of await deps.registry.incomplete()) {
     if (job.kind !== "batch") continue;
     if (job.remoteRef) {
       console.error(`[resume] re-attaching batch poller for ${job.id} (${job.remoteRef})`);
-      runBatchJob(deps, job);
+      await pollBatch(deps, job.id);
     } else {
       void deps.registry.update(job.id, {
         state: "failed",
@@ -150,6 +138,7 @@ Each prompt can be a plain string or {prompt, aspect_ratio}. max_budget trims th
         ? { prompt: p, aspectRatio: params.aspect_ratio, resolution: params.resolution }
         : { prompt: p.prompt, aspectRatio: p.aspect_ratio ?? params.aspect_ratio, resolution: params.resolution }
     );
+    if (items.length > deps.config.batchMaxImages) return errorResult(`This server takes up to ${deps.config.batchMaxImages} images per batch.`, "Split the list into several batches.");
     let trimNote: string | undefined;
     if (params.max_budget !== undefined) {
       // fitCountToBudget's epsilon guards the FP off-by-one (0.3/0.1 flooring to 2).
@@ -168,16 +157,15 @@ Each prompt can be a plain string or {prompt, aspect_ratio}. max_budget trims th
       kind: "batch", model, prompt: `[batch of ${items.length}] ${items[0].prompt.slice(0, 80)}…`, estimatedCost: total,
       meta: { prefix: params.prefix ?? "batch", outputDir: params.output_dir, prompts: items.map((i) => i.prompt) },
     });
-    let running: JobRecord;
     try {
       const { name } = await submitImageBatch(deps.ai, model, items, `media-mcp ${job.id}`);
-      running = await deps.registry.update(job.id, { state: "running", remoteRef: name });
+      await deps.registry.update(job.id, { state: "running", remoteRef: name });
     } catch (err) {
       const classified = classifyGeminiError(err);
       await deps.registry.update(job.id, { state: "failed", error: classified });
       return errorResult(classified.message, classified.guidance);
     }
-    runBatchJob(deps, running);
+    await pollBatch(deps, job.id);
     return {
       content: [jsonBlock({
         status: "submitted",

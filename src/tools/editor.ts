@@ -75,7 +75,7 @@ Use when the user wants to mark up, draw on or correct an image by hand. Results
     if (r.mask && r.marked) return errorResult("Send a mask or a marked copy, not both.");
     if ((r.mask || r.marked) && !r.instruction) return errorResult("Say what to change in the marked area.");
     if (!r.instruction && !r.aspect_ratio && !r.remove_background) return errorResult("Nothing to change.");
-    const path = deps.registry.get(r.job_id)?.outputs.at(r.index);
+    const path = (await deps.registry.get(r.job_id))?.outputs.at(r.index);
     const source = path ? await deps.storage.readFileAsBase64(path) : null;
     if (!path || !source) return errorResult("The file has been moved or deleted.");
 

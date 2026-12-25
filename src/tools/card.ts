@@ -7,7 +7,6 @@
  * buttons write a message with the price in it, and Claude makes the call. The one exception is
  * Apply in the image editor (editor.ts).
  */
-import { readFile } from "node:fs/promises";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Deps, JobRecord } from "../types.js";
@@ -16,7 +15,6 @@ import { estimateCost, formatCost } from "../core/cost.js";
 import { errorResult } from "./shared.js";
 
 const CARD_URI = "ui://media-mcp/card.html";
-const CARD_HTML = new URL("../ui/card.html", import.meta.url);
 export const APP_ONLY = { ui: { resourceUri: CARD_URI, visibility: ["app"] } };
 
 /** Spread into a tool's config to show its result in the card. */
@@ -111,7 +109,7 @@ export async function describeJob(deps: Deps, job: JobRecord): Promise<CardJob> 
 export function registerCard(server: McpServer, deps: Deps): void {
   server.registerResource("media-card", CARD_URI, { mimeType: "text/html;profile=mcp-app", description: "Result card for generated media" }, async () => ({
     contents: [{
-      uri: CARD_URI, mimeType: "text/html;profile=mcp-app", text: await readFile(CARD_HTML, "utf8"),
+      uri: CARD_URI, mimeType: "text/html;profile=mcp-app", text: await deps.cardHtml(),
       _meta: { ui: { csp: { resourceDomains: ["blob:"] }, prefersBorder: true } },
     }],
   }));
@@ -123,7 +121,7 @@ export function registerCard(server: McpServer, deps: Deps): void {
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     _meta: APP_ONLY,
   }, async ({ job_ids }) => {
-    const found = job_ids.map((id) => deps.registry.get(id)).filter((j): j is JobRecord => !!j);
+    const found = (await Promise.all(job_ids.map((id) => deps.registry.get(id)))).filter((j): j is JobRecord => !!j);
     const jobs = await Promise.all(found.map((j) => describeJob(deps, j)));
     return { content: [{ type: "text", text: `${jobs.length} job(s)` }], structuredContent: { jobs } };
   });
@@ -139,7 +137,7 @@ export function registerCard(server: McpServer, deps: Deps): void {
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     _meta: APP_ONLY,
   }, async ({ job_id, index, offset, length }) => {
-    const path = deps.registry.get(job_id)?.outputs.at(index);
+    const path = (await deps.registry.get(job_id))?.outputs.at(index);
     const part = path ? await deps.storage.readRange(path, offset, length) : null;
     if (!part) return errorResult("The file has been moved or deleted.");
     return { content: [{ type: "text", text: `${part.bytes.length} bytes` }], structuredContent: { data: part.bytes.toString("base64"), size: part.size } };

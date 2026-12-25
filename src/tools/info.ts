@@ -48,7 +48,7 @@ export function registerInfoTools(server: McpServer, deps: Deps): void {
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, async (params) => {
     const media = await deps.storage.listMedia({ outputDir: params.output_dir, type: params.type ?? "all", limit: params.limit ?? 20 });
-    const pending = deps.registry.incomplete();
+    const pending = await deps.registry.incomplete();
     const lines: string[] = [];
     if (pending.length) {
       lines.push(`# In-flight (${pending.length})\n`);
@@ -98,7 +98,7 @@ export function registerInfoTools(server: McpServer, deps: Deps): void {
     if (!Object.keys(fresh).length) {
       // brands.json can exist but parse to no kits (e.g. a hand-authored file with a JSON syntax
       // error, or one containing only comments/whitespace) — flag that distinctly from "never created".
-      const fileExists = deps.storage.fileExistsAtRoot("brands.json");
+      const fileExists = await deps.storage.fileExistsAtRoot("brands.json");
       return { content: [jsonBlock({
         brands: {},
         setup: `Create ${deps.storage.rootDir}/brands.json — example: {"tiny-leaves": {"reference_folder": "${deps.storage.rootDir}/references/tiny-leaves", "style_prefix": "Soft natural light, earthy greens.", "default_aspect_ratio": "4:5", "default_model": "nano-banana-3", "default_resolution": "2K"}}`,

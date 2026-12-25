@@ -1,4 +1,4 @@
-import { ASPECT_RATIOS, DEFAULT_MEDIA_DIR } from "./constants.js";
+import { ASPECT_RATIOS } from "./constants.js";
 import type { StorageAdapter } from "./core/storage/types.js";
 
 export interface Config {
@@ -7,6 +7,8 @@ export interface Config {
   costConfirmThresholdUsd: number;
   inrRate: number | null;
   retryMaxAttempts: number;
+  /** Most prompts in one batch. The cloud version holds a whole batch result in 128 MB. */
+  batchMaxImages: number;
 }
 
 export interface BrandKit {
@@ -17,7 +19,7 @@ export interface BrandKit {
   default_resolution?: string;
 }
 
-export function loadConfig(env: Record<string, string | undefined>): Config {
+export function loadConfig(env: Record<string, string | undefined>, defaultMediaDir = "media"): Config {
   const apiKey = env.GEMINI_API_KEY;
   if (!apiKey) {
     throw new Error("GEMINI_API_KEY environment variable is required. Get a key at https://aistudio.google.com/apikey");
@@ -30,10 +32,11 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
   const inr = num(env.COST_DISPLAY_INR_RATE, 0);
   return {
     apiKey,
-    mediaDir: env.MEDIA_OUTPUT_DIR ?? env.IMAGE_OUTPUT_DIR ?? DEFAULT_MEDIA_DIR,
+    mediaDir: env.MEDIA_OUTPUT_DIR ?? env.IMAGE_OUTPUT_DIR ?? defaultMediaDir,
     costConfirmThresholdUsd: num(env.COST_CONFIRM_THRESHOLD_USD, 1.0),
     inrRate: inr > 0 ? inr : null,
     retryMaxAttempts: num(env.RETRY_MAX_ATTEMPTS, 3),
+    batchMaxImages: num(env.BATCH_MAX_IMAGES, 100),
   };
 }
 

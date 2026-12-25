@@ -3,9 +3,6 @@
  * All model IDs live HERE and nowhere else. Preview IDs drift; update this file only.
  * Verified against Google's docs (now at aistudio.google.com/docs) on 2026-12-25.
  */
-import * as os from "node:os";
-import * as path from "node:path";
-
 export type ModelKind = "image" | "video" | "music" | "tts";
 
 export const IMAGE_MODELS = {
@@ -123,4 +120,3 @@ export const BATCH_POLL_DEADLINE_MS = 26 * 3_600_000; // stop polling a batch af
 export const INLINE_IMAGE_MAX_BYTES = 4 * 1024 * 1024; // 4MB, checked via fs.stat on the saved file
 export const INLINE_IMAGE_MAX_BASE64_CHARS = 5_600_000; // ~4MB of base64 text, checked on the in-memory blob
 
-export const DEFAULT_MEDIA_DIR = path.join(os.homedir(), "media");

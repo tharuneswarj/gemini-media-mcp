@@ -1,7 +1,7 @@
-import type { Deps, GenResult, MediaKind, SavedMedia } from "../types.js";
-import { INLINE_IMAGE_MAX_BASE64_CHARS, SAFE_TIMEOUT_MS } from "../constants.js";
+import type { ClassifiedError, Deps, GenResult, JobRecord, MediaKind, SavedMedia } from "../types.js";
+import { INLINE_IMAGE_MAX_BYTES, SAFE_TIMEOUT_MS } from "../constants.js";
 import { formatCost } from "../core/cost.js";
-import { classifyGeminiError, isRetryable } from "../core/errors.js";
+import { classifyGeminiError, isRetryable, JobError } from "../core/errors.js";
 
 export type ContentBlock =
   | { type: "text"; text: string }
@@ -21,46 +21,89 @@ export function errorResult(message: string, guidance?: string): ToolResult {
   return { content: [{ type: "text", text: guidance ? `Error: ${message}\nWhat to do: ${guidance}` : `Error: ${message}` }], isError: true };
 }
 
-export function genErrorResult(result: GenResult): ToolResult {
-  return errorResult(result.error?.message ?? "Generation failed.", result.error?.guidance);
+/** Start a job's work outside the request. What `work` returns is stored with the finished job;
+ *  what it throws becomes the job's error. */
+export async function startJob(deps: Deps, job: JobRecord, work: () => Promise<Pick<JobRecord, "outputs"> & { meta?: Record<string, unknown> }>): Promise<void> {
+  await deps.runner.start(job.id, async () => {
+    try {
+      await deps.registry.update(job.id, { state: "running" });
+      const { outputs, meta } = await work();
+      // Re-read live meta: `job` was captured at launch and may be stale by now.
+      await deps.registry.update(job.id, { state: "complete", outputs, meta: { ...(await deps.registry.get(job.id))?.meta, ...meta } });
+      console.error(`[background] ${job.id} complete: ${outputs.join(", ")}`);
+    } catch (err) {
+      const error = classifyGeminiError(err);
+      await deps.registry.update(job.id, { state: "failed", error });
+      console.error(`[background] ${job.id} failed: ${error.message}`);
+    }
+  });
 }
 
-/** Race a promise against a deadline; the loser keeps running (background continuation picks it up). */
-export async function withTimeout<T>(
-  promise: Promise<T>,
-  timeoutMs: number = SAFE_TIMEOUT_MS
-): Promise<{ completed: true; result: T } | { completed: false }> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<{ completed: false }>((resolve) => {
-    timer = setTimeout(() => resolve({ completed: false }), timeoutMs);
-  });
-  return Promise.race([
-    promise.then((r) => {
-      clearTimeout(timer);
-      return { completed: true as const, result: r };
-    }),
-    timeout,
-  ]);
+/** Give a job `waitMs` to finish, then answer with its files, its error, or "pending". */
+export async function answerWithJob(deps: Deps, jobId: string, opts: { waitMs?: number; extra?: Record<string, unknown> } = {}): Promise<ToolResult> {
+  await deps.runner.settle(jobId, opts.waitMs ?? SAFE_TIMEOUT_MS);
+  const job = await deps.registry.get(jobId);
+  if (job?.state === "failed") return errorResult(job.error?.message ?? "Generation failed.", job.error?.guidance);
+  const estimated_cost = job?.estimatedCost ?? 0;
+  if (job?.state !== "complete") {
+    return {
+      content: [jsonBlock({
+        status: "pending",
+        job_id: jobId,
+        message: "Generation is taking longer than the interactive window. It continues in the background and will save when done (with auto-retry on overload).",
+        estimated_cost,
+        tip: "Check media_get_job or media_list_media in ~30-60s.",
+        ...opts.extra,
+      })],
+    };
+  }
+  const { images, tooLarge } = await inlineImages(deps, job.outputs);
+  const meta = (job.meta ?? {}) as { sessionId?: string; startedFresh?: boolean; text?: string };
+  return {
+    content: [jsonBlock({
+      status: "complete",
+      model: job.model,
+      files: await Promise.all(job.outputs.map((p) => fileInfo(deps, p))),
+      estimated_cost,
+      estimated_cost_display: formatCost(estimated_cost, deps.config),
+      textResponse: meta.text || undefined,
+      ...(tooLarge ? { note: "image too large to inline — open the file" } : {}),
+      job_id: jobId, session_id: meta.sessionId, started_fresh: meta.startedFresh,
+      ...opts.extra,
+    }), ...images],
+  };
+}
+
+export async function fileInfo(deps: Deps, filePath: string): Promise<{ filename: string; filePath: string; url: string | null }> {
+  return { filename: filePath.split(/[\\/]/).at(-1) ?? filePath, filePath, url: (await deps.storage.link?.(filePath)) ?? null };
+}
+
+/** Image blocks for the chat. Large files are skipped by size before they are read. */
+export async function inlineImages(deps: Deps, paths: string[]): Promise<{ images: ContentBlock[]; tooLarge: boolean }> {
+  const images: ContentBlock[] = [];
+  let tooLarge = false;
+  for (const p of paths) {
+    const info = await deps.storage.readRange(p, 0, 0);
+    if (!info?.mimeType.startsWith("image/")) continue;
+    if (info.size > INLINE_IMAGE_MAX_BYTES) { tooLarge = true; continue; }
+    const img = await deps.storage.readFileAsBase64(p);
+    if (img) images.push({ type: "image", data: img.base64Data, mimeType: img.mimeType });
+  }
+  return { images, tooLarge };
 }
 
 const BACKOFF_MS = [5_000, 15_000, 45_000];
 
-/** Retry a GenResult-returning call on retryable classified errors (overload/quota/network). */
-export async function withRetries(
-  deps: Deps,
-  fn: () => Promise<GenResult>,
-  onAttempt?: (attempt: number) => void
-): Promise<GenResult> {
-  let last: GenResult | undefined;
-  for (let attempt = 0; attempt < Math.max(1, deps.config.retryMaxAttempts); attempt++) {
-    onAttempt?.(attempt + 1);
-    last = await fn();
-    if (last.success || !last.error || !isRetryable(last.error.kind)) return last;
-    if (attempt < deps.config.retryMaxAttempts - 1) {
-      await new Promise((r) => setTimeout(r, BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)]));
-    }
+/** Retry a GenResult-returning call on retryable classified errors (overload/quota/network); throw the last failure. */
+export async function generateWithRetries(deps: Deps, jobId: string, fn: () => Promise<GenResult>): Promise<GenResult> {
+  for (let attempt = 1; ; attempt++) {
+    if (attempt > 1) await deps.registry.update(jobId, { state: "retrying", attempts: attempt });
+    const result = await fn();
+    if (result.success) return result;
+    const error: ClassifiedError = result.error ?? { kind: "unknown", message: "Generation failed.", guidance: "Re-run the generation." };
+    if (!isRetryable(error.kind) || attempt >= deps.config.retryMaxAttempts) throw new JobError(error);
+    await new Promise((r) => setTimeout(r, BACKOFF_MS[Math.min(attempt - 1, BACKOFF_MS.length - 1)]));
   }
-  return last as GenResult;
 }
 
 /** Save every media blob in a result + sidecars. Returns saved files. */
@@ -99,47 +142,7 @@ export async function saveResult(
   return saved;
 }
 
-export function completeResponse(
-  deps: Deps,
-  opts: {
-    result: GenResult; saved: SavedMedia[]; estimatedCost: number;
-    inlineImages?: boolean; extra?: Record<string, unknown>;
-  }
-): ToolResult {
-  const images: ContentBlock[] = [];
-  let tooLarge = false;
-  if (opts.inlineImages !== false) {
-    for (const blob of opts.result.media) {
-      if (!blob.mimeType.startsWith("image/")) continue;
-      // Same 4MB-ish cap as jobs.ts's media_get_job, applied to the in-memory base64 string
-      // directly (no disk stat needed here — the blob is already decoded in memory).
-      if (blob.base64Data.length > INLINE_IMAGE_MAX_BASE64_CHARS) {
-        tooLarge = true;
-        continue;
-      }
-      images.push({ type: "image", data: blob.base64Data, mimeType: blob.mimeType });
-    }
-  }
-  const content: ContentBlock[] = [
-    jsonBlock({
-      status: "complete",
-      model: opts.result.model,
-      files: opts.saved.map((f) => ({ filename: f.filename, filePath: f.filePath, url: f.url })),
-      estimated_cost: opts.estimatedCost,
-      estimated_cost_display: formatCost(opts.estimatedCost, deps.config),
-      textResponse: opts.result.textResponse || undefined,
-      ...(tooLarge ? { note: "image too large to inline — open the filePath" } : {}),
-      ...opts.extra,
-    }),
-    ...images,
-  ];
-  return { content };
-}
-
-/**
- * Interactive image flow: ledger job for every call, retries inside the promise,
- * 50s race; on timeout the work continues and finalizes in the background.
- */
+/** One image job from start to answer: retries, saving and the 50s window for a direct reply. */
 export async function runInteractiveImage(
   deps: Deps,
   opts: {
@@ -150,82 +153,21 @@ export async function runInteractiveImage(
     extra?: Record<string, unknown>;
     /** How long to wait before answering "pending"; 0 answers at once. */
     waitMs?: number;
-    /** After success: create/update session, return session_id for the response.
-     *  sessionAfter and the meta.sessionId plumbing below are wired by refine-like callers in later tasks. */
-    sessionAfter?: (result: GenResult, saved: SavedMedia[]) => Promise<string | undefined>;
+    /** After success: extra job meta, such as a session id. */
+    after?: (result: GenResult, saved: SavedMedia[]) => Promise<Record<string, unknown>>;
   }
 ): Promise<ToolResult> {
   const job = await deps.registry.create({
     kind: "image-bg", model: opts.model, prompt: opts.prompt, estimatedCost: opts.estimatedCost,
     meta: { prefix: opts.prefix, outputDir: opts.outputDir, params: opts.params },
   });
-  await deps.registry.update(job.id, { state: "running" });
-
-  const work = withRetries(deps, opts.makePromise, (attempt) => {
-    if (attempt > 1) {
-      deps.registry.update(job.id, { state: "retrying", attempts: attempt })
-        .catch((e) => console.error(`[background] ${job.id} retry-state update failed: ${e}`));
-    }
-  });
-
-  const outcome = await withTimeout(work, opts.waitMs);
-
-  if (!outcome.completed) {
-    void work
-      .then(async (result) => {
-        if (result.success) {
-          const saved = await saveResult(deps, result, {
-            kind: "image", prefix: opts.prefix, outputDir: opts.outputDir,
-            params: opts.params, estimatedCost: opts.estimatedCost,
-            jobId: job.id, sourceFiles: opts.sourceFiles,
-          });
-          const sessionId = await opts.sessionAfter?.(result, saved);
-          // Re-read live meta: `job` was captured before the race and may be stale by now.
-          await deps.registry.update(job.id, { state: "complete", outputs: saved.map((s) => s.filePath), meta: { ...deps.registry.get(job.id)?.meta, sessionId } });
-          console.error(`[background] ${job.id} saved: ${saved.map((s) => s.filename).join(", ")}`);
-        } else {
-          await deps.registry.update(job.id, { state: "failed", error: result.error });
-          console.error(`[background] ${job.id} failed: ${result.error?.message}`);
-        }
-      })
-      .catch(async (err) => {
-        await deps.registry.update(job.id, { state: "failed", error: { kind: "unknown", message: String(err), guidance: "Re-run the generation." } });
-      })
-      .catch((e) => console.error(`[background] ${job.id} finalize failed: ${e}`));
-    return {
-      content: [jsonBlock({
-        status: "pending",
-        job_id: job.id,
-        message: "Generation is taking longer than the interactive window. It continues in the background and will save to disk (with auto-retry on overload).",
-        estimated_cost: opts.estimatedCost,
-        tip: "Check media_get_job or media_list_media in ~30-60s.",
-        ...opts.extra,
-      })],
-    };
-  }
-
-  const result = outcome.result;
-  if (!result.success) {
-    await deps.registry.update(job.id, { state: "failed", error: result.error });
-    return genErrorResult(result);
-  }
-  // Guard the whole finalization so a save/session/ledger throw never strands the job in "running".
-  try {
+  await startJob(deps, job, async () => {
+    const result = await generateWithRetries(deps, job.id, opts.makePromise);
     const saved = await saveResult(deps, result, {
-      kind: "image", prefix: opts.prefix, outputDir: opts.outputDir,
-      params: opts.params, estimatedCost: opts.estimatedCost,
-      jobId: job.id, sourceFiles: opts.sourceFiles,
+      kind: "image", prefix: opts.prefix, outputDir: opts.outputDir, params: opts.params,
+      estimatedCost: opts.estimatedCost, jobId: job.id, sourceFiles: opts.sourceFiles,
     });
-    const sessionId = await opts.sessionAfter?.(result, saved);
-    await deps.registry.update(job.id, { state: "complete", outputs: saved.map((s) => s.filePath) });
-    return completeResponse(deps, {
-      result, saved, estimatedCost: opts.estimatedCost,
-      extra: { job_id: job.id, ...(sessionId ? { session_id: sessionId } : {}), ...opts.extra },
-    });
-  } catch (err) {
-    const classified = classifyGeminiError(err);
-    await deps.registry.update(job.id, { state: "failed", error: classified })
-      .catch((e) => console.error(`[background] ${job.id} finalize failed: ${e}`));
-    return errorResult(classified.message, classified.guidance);
-  }
+    return { outputs: saved.map((s) => s.filePath), meta: { text: result.textResponse, ...(await opts.after?.(result, saved)) } };
+  });
+  return answerWithJob(deps, job.id, { waitMs: opts.waitMs, extra: opts.extra });
 }

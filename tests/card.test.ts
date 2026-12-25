@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { buildServer } from "../src/server.js";
+import { LocalRunner } from "../src/core/jobs/local-runner.js";
 import { JobRegistry } from "../src/core/jobs/registry.js";
 import { SessionStore } from "../src/core/sessions.js";
 import { LocalDiskStorage } from "../src/core/storage/local-disk.js";
@@ -17,7 +18,7 @@ beforeEach(async () => {
   const storage = new LocalDiskStorage(dir);
   deps = {
     config: { apiKey: "K", costConfirmThresholdUsd: 100, inrRate: null, retryMaxAttempts: 1, mediaDir: dir },
-    storage, registry: await JobRegistry.load(storage), sessions: await SessionStore.load(storage), ai: {}, brands: {},
+    storage, runner: new LocalRunner(), cardHtml: () => "", registry: await JobRegistry.load(storage), sessions: await SessionStore.load(storage), ai: {}, brands: {},
   } as unknown as Deps;
   client = new Client({ name: "t", version: "1" });
   const [a, b] = InMemoryTransport.createLinkedPair();

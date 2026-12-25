@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { LocalDiskStorage } from "../src/core/storage/local-disk.js";
-import { JobRegistry } from "../src/core/jobs/registry.js";
+import { JobRegistry, failureStats } from "../src/core/jobs/registry.js";
 
 let dir: string;
 let storage: LocalDiskStorage;
@@ -68,7 +68,7 @@ describe("JobRegistry", () => {
     await reg.update(newJob.id, { state: "failed", error: { kind: "network", message: "Y failed first", guidance: "" } });
     await new Promise((r) => setTimeout(r, 5));
     await reg.update(oldJob.id, { state: "failed", error: { kind: "overloaded", message: "X failed last", guidance: "" } });
-    expect(reg.recentFailureStats(20).lastError?.message).toBe("X failed last");
+    expect(failureStats(reg.list({ limit: 20 })).lastError?.message).toBe("X failed last");
   });
   it("survives concurrent updates to distinct jobs without losing any", async () => {
     const reg = await JobRegistry.load(storage);
@@ -103,7 +103,7 @@ describe("JobRegistry", () => {
         ? { state: "complete" }
         : { state: "failed", error: { kind: "overloaded", message: "503", guidance: "" } });
     }
-    const stats = reg.recentFailureStats(20);
+    const stats = failureStats(reg.list({ limit: 20 }));
     expect(stats.total).toBe(3);
     expect(stats.failed).toBe(2);
     expect(stats.overloaded).toBe(2);
