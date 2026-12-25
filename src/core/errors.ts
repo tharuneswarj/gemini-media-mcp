@@ -6,6 +6,9 @@
  */
 import type { ClassifiedError, ErrorKind } from "../types.js";
 
+/** Prefix put on a paid request whose connection was lost after it was sent. */
+export const INTERRUPTED = "Connection lost during generation";
+
 const RETRYABLE: ReadonlySet<ErrorKind> = new Set(["overloaded", "quota", "network"]);
 
 export function isRetryable(kind: ErrorKind): boolean {
@@ -24,6 +27,9 @@ export function classifyGeminiError(err: unknown): ClassifiedError {
   const message = err instanceof Error ? err.message : String(err);
   const m = message.toLowerCase();
 
+  if (message.startsWith(INTERRUPTED)) {
+    return { kind: "interrupted", message, guidance: "Google may have finished and billed this request, so it was not sent again. Check your usage at https://aistudio.google.com before retrying." };
+  }
   // Sessions live ~48h server-side. Video edits surface expiry as "403 content expired"
   // (no "interaction" token), so match that shape too — not just the interaction wording.
   if (

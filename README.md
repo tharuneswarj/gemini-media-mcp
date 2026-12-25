@@ -9,7 +9,7 @@ Formerly `gemini-media-mcp`. It started as an image-only server whose hook was t
 - **18 tools** across images, video, music, speech, batch, jobs, and info
 - **Timeout-safe images, always-async video** — image calls race a 50s window and fall back to a background job; video/music/batch are async from the start (jobs can take 11s to 26h) and always resumable
 - **Persistent job registry** (`.state/jobs.json`) — survives a restart: batch jobs re-attach their pollers using the remote job name; interrupted image and video jobs are marked failed honestly instead of vanishing
-- **Auto-retry with backoff** on overload/quota/network errors (default 3 attempts, configurable)
+- **Auto-retry with backoff** on overload/quota/network errors (default 3 attempts, configurable). Video, music and speech requests that lose their connection midway are not resent, since Google may already have billed them
 - **Cost system** — every generating call returns an `estimated_cost`; calls above a threshold (default $1.00) require `confirm_cost: true`; `max_budget` trims variant/batch counts to fit; a spend ledger is queryable via `media_status` / `media_list_jobs`; optional INR display
 - **Multi-turn refinement sessions** (`media_refine_image`) — iterate on an image across turns without re-sending it each time
 - **Sketch-over editing** — annotate a copy of an image (arrows, circles, notes) and `media_edit_image` interprets the markup as instructions

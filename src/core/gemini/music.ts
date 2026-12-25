@@ -12,6 +12,7 @@
  * (unlike TTS); mime is decided by sniffing the RIFF magic, not by trusting the response's
  * mime_type. Music generation is single-turn only (no session/refine support upstream).
  */
+import { INTERRUPTED } from "../errors.js";
 import type { Deps, MediaBlob } from "../../types.js";
 import { createInteraction, downloadFromUri } from "./interactions.js";
 
@@ -43,7 +44,12 @@ export async function generateMusic(deps: Deps, prompt: string, modelId: string)
     return { success: true, bytes, mimeType: musicMime(bytes), text: ix.text };
   }
   if (ix.fileUris[0]) {
-    const bytes = await downloadFromUri(deps.config.apiKey, ix.fileUris[0]);
+    // Retried on its own: failing here would make the caller generate, and pay for, a second song.
+    const uri = ix.fileUris[0];
+    const download = () => downloadFromUri(deps.config.apiKey, uri);
+    const bytes = await download().catch(download).catch((err: unknown) => {
+      throw new Error(`${INTERRUPTED}: the song was made but could not be downloaded from ${uri}`, { cause: err });
+    });
     return { success: true, bytes, mimeType: musicMime(bytes), text: ix.text };
   }
   return { success: false, errorMessage: ix.text ?? `Lyria returned no audio (status: ${ix.status ?? "unknown"}).` };

@@ -7,7 +7,7 @@ import type { SessionStore } from "./core/sessions.js";
 // ── Errors ───────────────────────────────────────────────────────────────────
 export type ErrorKind =
   | "safety" | "quota" | "overloaded" | "invalid_model"
-  | "expired_session" | "invalid_input" | "network" | "unknown";
+  | "expired_session" | "invalid_input" | "network" | "interrupted" | "unknown";
 
 export interface ClassifiedError {
   kind: ErrorKind;

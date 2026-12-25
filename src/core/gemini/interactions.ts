@@ -13,6 +13,7 @@
  * All interactions shape assumptions live in THIS ONE FILE so any live-API surprises get
  * fixed here only, never scattered across callers.
  */
+import { INTERRUPTED } from "../errors.js";
 import type { GoogleGenAI } from "@google/genai";
 import type { MediaBlob } from "../../types.js";
 
@@ -111,8 +112,22 @@ function withUpstreamMessage(err: unknown): unknown {
   }
 }
 
+/** Failures that happen before the request reaches Google, so sending it again cannot bill twice. */
+const NEVER_SENT = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "UND_ERR_CONNECT_TIMEOUT"]);
+
+/** Every interaction is a paid generation. If the connection drops or times out after the request
+ *  was sent, Google may still finish and bill it, so that failure must not look retryable. */
+function markInterrupted(err: unknown): unknown {
+  let connectionLost = false;
+  for (let e = err as { name?: string; message?: string; code?: string; cause?: unknown } | undefined, i = 0; e && i < 6; e = e.cause as typeof e, i++) {
+    if (e.code && NEVER_SENT.has(e.code)) return err;
+    if (/^(ConnectionError|RequestTimeoutError|TimeoutError)$/.test(e.name ?? "") || /fetch failed|terminated|ECONNRESET|socket/i.test(`${e.message} ${e.code}`)) connectionLost = true;
+  }
+  return connectionLost ? new Error(`${INTERRUPTED}: ${err instanceof Error ? err.message : String(err)}`, { cause: err }) : err;
+}
+
 export async function createInteraction(deps: InteractionDeps, req: InteractionRequest): Promise<InteractionResult> {
-  const sdkInteractions = (deps.ai as unknown as { interactions?: { create?: (r: unknown) => Promise<unknown> } })
+  const sdkInteractions = (deps.ai as unknown as { interactions?: { create?: (r: unknown, o?: unknown) => Promise<unknown> } })
     .interactions;
 
   // The Interactions surface is snake_case end-to-end (unlike the rest of the SDK) — one body
@@ -125,26 +140,23 @@ export async function createInteraction(deps: InteractionDeps, req: InteractionR
   if (req.responseFormat) body.response_format = req.responseFormat;
   if (req.generationConfig) body.generation_config = req.generationConfig;
 
+  // The SDK resends up to 4 times by default, dropped connections included; retrying is this server's decision.
   if (typeof sdkInteractions?.create === "function") {
     try {
-      return normalize(await sdkInteractions.create(body));
+      return normalize(await sdkInteractions.create(body, { retries: { strategy: "none" } }));
     } catch (err) {
-      throw withUpstreamMessage(err);
+      throw markInterrupted(withUpstreamMessage(err));
     }
   }
 
   // REST fallback. 120s: media generation (video/music) can legitimately run long.
-  // AbortSignal.timeout is available Node 17.3+ (target is Node 18+). Its rejection is a
-  // DOMException named "TimeoutError" whose message contains "timeout" — classifyGeminiError
-  // maps that to kind "network" (retryable), which is the desired behavior here: callers'
-  // retry loops (tools/video.ts's `retrying`, tools/audio.ts) should treat a stuck fetch the
-  // same as any other transient network failure.
+  // A timeout is ambiguous (Google may still finish), so markInterrupted() stops it being retried.
   const resp = await fetch(`${REST_BASE}/interactions`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-goog-api-key": deps.apiKey },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(120_000),
-  });
+  }).catch((err: unknown) => { throw markInterrupted(err); });
   if (!resp.ok) {
     throw new Error(`Interactions API HTTP ${resp.status}: ${await resp.text()}`);
   }
@@ -152,8 +164,7 @@ export async function createInteraction(deps: InteractionDeps, req: InteractionR
 }
 
 /** Download a Files-API/interactions output URI (requires the API key header).
- *  120s timeout: downloads can be large (video). See the createInteraction REST fallback
- *  above for why a timeout here surfaces as a retryable "network" classified error. */
+ *  120s timeout: downloads can be large (video). A failed download is free to retry. */
 export async function downloadFromUri(apiKey: string, uri: string): Promise<Buffer> {
   const resp = await fetch(uri, { headers: { "x-goog-api-key": apiKey }, signal: AbortSignal.timeout(120_000) });
   if (!resp.ok) throw new Error(`Download HTTP ${resp.status}: ${await resp.text()}`);

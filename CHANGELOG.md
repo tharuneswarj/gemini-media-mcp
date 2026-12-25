@@ -8,6 +8,7 @@ Renamed: gemini-media-mcp → **media-mcp**. Every tool prefix changes from `gem
 - Video works on a live model again. Google shut down `gemini-omni-flash-preview` and every Veo 3.1 preview on 2026-10-22; video now uses `gemini-omni-1.2-flash` ($0.07/s at 720p, down from $0.10).
 - An image size the chosen model doesn't support is rejected before any paid call. One that only came from a brand kit is dropped instead.
 - Video, music and speech errors show Google's own message instead of a bare HTTP code.
+- A video, song or speech request whose connection drops is no longer sent again, because Google may already have billed it. Google's library was resending these up to 4 times by itself, on top of this server's own 3 attempts. A song that fails to download is downloaded again, not generated again.
 - A brand kit's image model no longer blocks `media_generate_video`.
 
 ### Changed
