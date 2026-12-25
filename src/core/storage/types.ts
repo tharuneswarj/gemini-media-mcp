@@ -25,6 +25,8 @@ export interface StorageAdapter {
   uploadSource(filePath: string): Promise<string | Blob | null>;
   /** A link the user can open, where files aren't on their own disk. */
   link?(filePath: string): Promise<string>;
+  /** Space used, where it is limited or billed. */
+  usage?(): Promise<{ used: string; warning?: string }>;
   /** User-authored JSON at the media root (brands.json). */
   readRootJson<T>(name: string): Promise<T | null>;
   /** True if a file exists directly under the media root (e.g. brands.json) — used to distinguish "missing" from "present but parsed to nothing". */

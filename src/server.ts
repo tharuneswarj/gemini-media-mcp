@@ -9,8 +9,11 @@ import { registerInfoTools } from "./tools/info.js";
 import { registerCard } from "./tools/card.js";
 import { registerEditor } from "./tools/editor.js";
 
-export function buildServer(deps: Deps): McpServer {
-  const server = new McpServer({ name: "media-mcp", version: "3.2.0" });
+/** What the tools need from a server; the cloud version also collects them without one. */
+export type ToolHost = Pick<McpServer, "registerTool" | "registerResource">;
+
+export function registerTools(host: ToolHost, deps: Deps): void {
+  const server = host as McpServer;
   registerImageTools(server, deps);
   registerVideoTools(server, deps);
   registerAudioTools(server, deps);
@@ -19,5 +22,12 @@ export function buildServer(deps: Deps): McpServer {
   registerInfoTools(server, deps);
   registerCard(server, deps);
   registerEditor(server, deps);
+}
+
+export const SERVER_INFO = { name: "media-mcp", version: "3.3.0" };
+
+export function buildServer(deps: Deps): McpServer {
+  const server = new McpServer(SERVER_INFO);
+  registerTools(server, deps);
   return server;
 }

@@ -122,7 +122,7 @@ function markInterrupted(err: unknown): unknown {
   let connectionLost = false;
   for (let e = err as { name?: string; message?: string; code?: string; cause?: unknown } | undefined, i = 0; e && i < 6; e = e.cause as typeof e, i++) {
     if (e.code && NEVER_SENT.has(e.code)) return err;
-    if (/^(ConnectionError|RequestTimeoutError|TimeoutError)$/.test(e.name ?? "") || /fetch failed|terminated|ECONNRESET|socket/i.test(`${e.message} ${e.code}`)) connectionLost = true;
+    if (/^(ConnectionError|RequestTimeoutError|TimeoutError)$/.test(e.name ?? "") || /fetch failed|connection lost|terminated|ECONNRESET|socket/i.test(`${e.message} ${e.code}`)) connectionLost = true;
   }
   return connectionLost ? new Error(`${INTERRUPTED}: ${err instanceof Error ? err.message : String(err)}`, { cause: err }) : err;
 }

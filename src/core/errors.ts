@@ -62,7 +62,7 @@ export function classifyGeminiError(err: unknown): ClassifiedError {
   if ((m.includes("404") || m.includes("not_found") || m.includes("not found")) && m.includes("model")) {
     return { kind: "invalid_model", message, guidance: "Model ID not recognized — preview IDs drift. Run media_list_models and check https://aistudio.google.com/docs/models" };
   }
-  if (m.includes("fetch failed") || m.includes("econn") || m.includes("etimedout") || m.includes("socket") || m.includes("enotfound") || m.includes("eai_again") || m.includes("timed out") || m.includes("timeout")) {
+  if (m.includes("fetch failed") || m.includes("network connection lost") || m.includes("econn") || m.includes("etimedout") || m.includes("socket") || m.includes("enotfound") || m.includes("eai_again") || m.includes("timed out") || m.includes("timeout")) {
     return { kind: "network", message, guidance: "Network failure reaching the API. Retried automatically in background jobs." };
   }
   return { kind: "unknown", message, guidance: "Unexpected error. Check the message; if it mentions the model, verify IDs with media_list_models." };

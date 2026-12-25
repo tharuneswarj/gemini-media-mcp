@@ -1,0 +1,18 @@
+{
+  "name": "media-mcp-cloud",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "npm --prefix .. run build && wrangler deploy && wrangler d1 migrations apply DB --remote",
+    "typecheck": "tsc -p .",
+    "test": "node test/run.mjs"
+  },
+  "dependencies": {
+    "@cloudflare/workers-oauth-provider": "^1.5.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261223.1",
+    "wrangler": "^4.177.0"
+  }
+}

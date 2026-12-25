@@ -1,0 +1,24 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "media-mcp",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  // The second flag lets Claude identify itself by a web address (CIMD).
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "workers_dev": true,
+  "observability": { "enabled": true },
+  "rules": [{ "type": "Text", "globs": ["**/*.html"], "fallthrough": true }],
+  "vars": {
+    // The one GitHub account that may sign in. A number, because names can be changed and reused.
+    "ALLOWED_GITHUB_ID": "182374796",
+    "DAILY_CAP_USD": "5",
+    "COST_CONFIRM_THRESHOLD_USD": "1",
+    // One batch result has to fit in a Worker's 128 MB.
+    "BATCH_MAX_IMAGES": "10"
+  },
+  // `npm run deploy` creates these on first use and remembers their ids.
+  "kv_namespaces": [{ "binding": "OAUTH_KV" }],
+  "d1_databases": [{ "binding": "DB", "database_name": "media-mcp", "migrations_dir": "migrations" }],
+  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "media-mcp" }],
+  "workflows": [{ "binding": "JOBS", "name": "media-mcp-jobs", "class_name": "MediaJobs" }]
+}

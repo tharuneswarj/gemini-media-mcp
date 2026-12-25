@@ -7,3 +7,5 @@ dist/
 Thumbs.db
 
 smoke-output/
+.wrangler/
+.dev.vars

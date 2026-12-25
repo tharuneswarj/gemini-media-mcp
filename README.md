@@ -52,6 +52,8 @@ Formerly `gemini-media-mcp`. It started as an image-only server whose hook was t
 
 ## Install
 
+This installs the local version, for Claude Desktop and Claude Code. To use it on claude.ai and your phone as well, see [the Cloudflare version](cloud/README.md).
+
 ```bash
 git clone https://github.com/tharuneswarj/media-mcp.git
 cd media-mcp

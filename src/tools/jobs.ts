@@ -131,6 +131,7 @@ deep:true additionally runs one real Lite image generation (~$0.03) as a true en
           failed_not_billed: formatCost(spend.failedUsd, deps.config), jobs_recorded: spend.jobs,
           ...(spend.failedUsd > 0 ? { spend_note: "Failed/rejected jobs are excluded from spend (Google does not bill 400s)." } : {}),
         },
+        storage: await deps.storage.usage?.(),
         ffmpeg_poster_frames: deps.poster?.available() ?? false,
         deep_probe: deepProbe,
       })],
