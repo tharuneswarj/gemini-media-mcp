@@ -96,6 +96,21 @@ function normalize(raw: unknown): InteractionResult {
   };
 }
 
+/** The SDK's interactions errors say only "400 API error occurred"; Google's own message sits in
+ *  `body`. classifyGeminiError() matches on message text, so surface the real one. */
+function withUpstreamMessage(err: unknown): unknown {
+  const { body, statusCode } = (err ?? {}) as { body?: unknown; statusCode?: number };
+  if (typeof body !== "string") return err;
+  try {
+    const parsed = JSON.parse(body);
+    const upstream = (Array.isArray(parsed) ? parsed[0] : parsed)?.error;
+    if (!upstream?.message) return err;
+    return new Error(`HTTP ${statusCode} ${upstream.status ?? upstream.code ?? ""}: ${upstream.message}`, { cause: err });
+  } catch {
+    return err;
+  }
+}
+
 export async function createInteraction(deps: InteractionDeps, req: InteractionRequest): Promise<InteractionResult> {
   const sdkInteractions = (deps.ai as unknown as { interactions?: { create?: (r: unknown) => Promise<unknown> } })
     .interactions;
@@ -111,8 +126,11 @@ export async function createInteraction(deps: InteractionDeps, req: InteractionR
   if (req.generationConfig) body.generation_config = req.generationConfig;
 
   if (typeof sdkInteractions?.create === "function") {
-    const raw = await sdkInteractions.create(body);
-    return normalize(raw);
+    try {
+      return normalize(await sdkInteractions.create(body));
+    } catch (err) {
+      throw withUpstreamMessage(err);
+    }
   }
 
   // REST fallback. 120s: media generation (video/music) can legitimately run long.

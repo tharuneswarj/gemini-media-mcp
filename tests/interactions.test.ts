@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { createInteraction, downloadFromUri } from "../src/core/gemini/interactions.js";
+import { classifyGeminiError } from "../src/core/errors.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -57,6 +58,15 @@ describe("createInteraction REST fallback", () => {
     expect(sentBody.model).toBe("m");
     expect(sentBody.response_format).toEqual({ type: "image" });
     expect(sentBody).not.toHaveProperty("responseFormat");
+  });
+  it("surfaces Google's message from SDK errors so they classify correctly", async () => {
+    const err = Object.assign(new Error("403 API error occurred: {}"), {
+      statusCode: 403, body: JSON.stringify([{ error: { code: 403, status: "PERMISSION_DENIED", message: "content expired" } }]),
+    });
+    const sdkCreate = vi.fn(async () => { throw err; });
+    const caught = await createInteraction({ ai: { interactions: { create: sdkCreate } } as never, apiKey: "K" }, { model: "m", input: "x" }).catch((e) => e);
+    expect(caught.message).toBe("HTTP 403 PERMISSION_DENIED: content expired");
+    expect(classifyGeminiError(caught).kind).toBe("expired_session");
   });
   it("sends snake_case chaining and config keys on the SDK path", async () => {
     const sdkCreate = vi.fn(async (_body: unknown) => ({ id: "ix_chain" }));
