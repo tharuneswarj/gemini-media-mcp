@@ -92,6 +92,21 @@ export class LocalDiskStorage implements StorageAdapter {
     }
   }
 
+  async readRange(filePath: string, offset: number, length: number): Promise<{ bytes: Buffer; size: number; mimeType: string } | null> {
+    let handle: fsp.FileHandle | undefined;
+    try {
+      handle = await fsp.open(filePath, "r");
+      const { size } = await handle.stat();
+      const bytes = Buffer.alloc(Math.max(0, Math.min(length, size - offset)));
+      const { bytesRead } = await handle.read(bytes, 0, bytes.length, offset);
+      return { bytes: bytes.subarray(0, bytesRead), size, mimeType: MIME_FROM_EXT[path.extname(filePath).toLowerCase().slice(1)] ?? "application/octet-stream" };
+    } catch {
+      return null;
+    } finally {
+      await handle?.close();
+    }
+  }
+
   private statePath(name: string): string {
     return path.join(this.rootDir, ".state", name);
   }

@@ -25,10 +25,10 @@ async function reconcileJobsOnStartup(deps: Deps): Promise<void> {
         state: "failed",
         error: { kind: "unknown", message: "Server restarted while this generation was in flight.", guidance: "Re-run the generation." },
       });
-    } else if (job.kind === "music") {
+    } else if (job.kind === "music" || job.kind === "speech") {
       await deps.registry.update(job.id, {
         state: "failed",
-        error: { kind: "unknown", message: "Server restarted while this music generation was in flight.", guidance: "Re-run the generation." },
+        error: { kind: "unknown", message: "Server restarted while this audio generation was in flight.", guidance: "Re-run the generation." },
       });
     }
   }

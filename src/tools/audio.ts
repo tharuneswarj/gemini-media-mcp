@@ -12,10 +12,12 @@ import { generateMusic } from "../core/gemini/music.js";
 import { generateSpeech } from "../core/gemini/tts.js";
 import { errorResult, jsonBlock } from "./shared.js";
 import { retrying } from "./video.js";
+import { CARD_META } from "./card.js";
 
 export function registerAudioTools(server: McpServer, deps: Deps): void {
   // ── media_generate_music ────────────────────────────────────────────────
   server.registerTool("media_generate_music", {
+    _meta: CARD_META,
     title: "Generate Music (Lyria)",
     description: `Generate music from a text prompt. 'lyria-clip' (default): always a 30s clip, $0.04 — reel/short background music. 'lyria-4': full-length songs, $0.10. 'lyria-pro': previous generation full-length songs, $0.08. 44.1kHz stereo output.
 Prompt with genre, mood, tempo, instrumentation — e.g. "warm lo-fi hip hop, 80 BPM, vinyl crackle, mellow Rhodes chords, soft rain ambience". Single-turn only (no iterative refinement). Runs as a background job; poll media_get_job.`,
@@ -65,6 +67,7 @@ Prompt with genre, mood, tempo, instrumentation — e.g. "warm lo-fi hip hop, 80
 
   // ── media_generate_speech ───────────────────────────────────────────────
   server.registerTool("media_generate_speech", {
+    _meta: CARD_META,
     title: "Generate Speech (TTS)",
     description: `Text-to-speech voiceover via ${TTS_MODEL_ID}. Saves a .wav. The text is read verbatim, so put delivery in style (e.g. "warm, conversational"), not in the text. Momentary sounds go inline in angle brackets: <laugh>, <sigh>, <short pause>. Voices: Zephyr, Puck, Charon, Kore (default, firm), Fenrir (excitable), Leda (youthful), Orus, Aoede (breezy), Callirrhoe, Autonoe, Enceladus, Iapetus, Umbriel, Algieba, Despina, Erinome, Algenib, Rasalgethi, Laomedeia, Achernar, Alnilam, Schedar, Gacrux, Pulcherrima, Achird, Zubenelgenubi, Vindemiatrix, Sadachbia, Sadaltager, Sulafat. Cost ≈ $0.02-0.05 per few hundred words (estimate returned). Synchronous — returns the saved file directly.`,
     inputSchema: z.object({
@@ -81,10 +84,15 @@ Prompt with genre, mood, tempo, instrumentation — e.g. "warm lo-fi hip hop, 80
     const est = estimateCost({ kind: "tts", textChars: params.text.length });
     const budget = checkBudget(est, params.confirm_cost ?? false, deps.config);
     if (!budget.ok) return errorResult(budget.message);
+    const job = await deps.registry.create({ kind: "speech", model: TTS_MODEL_ID, prompt: params.text, estimatedCost: est, meta: { params: { voice, style: params.style } } });
     const r = await generateSpeech(deps, params.text, voice, params.style);
-    if (!r.success || !r.bytes) return errorResult(r.error?.message ?? "TTS failed.", r.error?.guidance);
+    if (!r.success || !r.bytes) {
+      await deps.registry.update(job.id, { state: "failed", error: r.error });
+      return errorResult(r.error?.message ?? "TTS failed.", r.error?.guidance);
+    }
     const saved = await deps.storage.saveMedia({ bytes: r.bytes, mimeType: r.mimeType ?? "audio/wav", kind: "audio", prefix: params.prefix ?? "speech", outputDir: params.output_dir });
-    await deps.storage.writeSidecar(saved.filePath, { prompt: params.text.slice(0, 500), model: TTS_MODEL_ID, params: { voice, style: params.style }, estimated_cost: est, created: new Date().toISOString() });
-    return { content: [jsonBlock({ status: "complete", files: [{ filename: saved.filename, filePath: saved.filePath, url: saved.url }], voice, estimated_cost: est, estimated_cost_display: formatCost(est, deps.config) })] };
+    await deps.storage.writeSidecar(saved.filePath, { prompt: params.text.slice(0, 500), model: TTS_MODEL_ID, params: { voice, style: params.style }, estimated_cost: est, created: new Date().toISOString(), job_id: job.id });
+    await deps.registry.update(job.id, { state: "complete", outputs: [saved.filePath] });
+    return { content: [jsonBlock({ status: "complete", job_id: job.id, files: [{ filename: saved.filename, filePath: saved.filePath, url: saved.url }], voice, estimated_cost: est, estimated_cost_display: formatCost(est, deps.config) })] };
   });
 }

@@ -19,6 +19,7 @@ import { downloadFromUri } from "../core/gemini/interactions.js";
 import { generateOmniVideo, ROLE_PREFIX, type OmniParams, type OmniResult } from "../core/gemini/video-omni.js";
 import { enhancePrompt } from "../core/gemini/prompt-enhancer.js";
 import { errorResult, jsonBlock, type ToolResult } from "./shared.js";
+import { CARD_META } from "./card.js";
 
 const OMNI_ID = VIDEO_MODELS.omni.id;
 
@@ -188,6 +189,7 @@ const generatingResponse = (deps: Deps, jobId: string, est: number, extra?: Reco
 export function registerVideoTools(server: McpServer, deps: Deps): void {
   // ── media_generate_video ─────────────────────────────────────────────────
   server.registerTool("media_generate_video", {
+    _meta: CARD_META,
     title: "Generate Video (Omni)",
     description: `Text-to-video and image-to-video with Gemini Omni 1.2, native audio included. Returns a job_id immediately; the mp4 saves in the background.
 
@@ -275,6 +277,7 @@ Generations return a session (visible via media_get_job) usable with media_edit_
 
   // ── media_extend_video ───────────────────────────────────────────────────
   server.registerTool("media_extend_video", {
+    _meta: CARD_META,
     title: "Extend Video (Omni)",
     description: `Continue a video by 3-10 seconds per call, up to ${OMNI_MAX_TOTAL_SECONDS}s in total. Returns a job_id immediately.
 Pass session_id or video_path of a clip this server made, or video_path of any local mp4 up to ${OMNI_MAX_UPLOAD_SECONDS}s. Describe what happens next, how the sound carries on, and whether the shot continues or cuts.
@@ -319,6 +322,7 @@ Keeps the source's resolution. Estimated on the added seconds: $0.07/s at 720p.`
 
   // ── media_edit_video ─────────────────────────────────────────────────────
   server.registerTool("media_edit_video", {
+    _meta: CARD_META,
     title: "Edit Video conversationally (Omni)",
     description: `Edit a video with a text instruction via Gemini Omni — change elements, restyle, adjust audio — preserving unedited content.
 Start: video_path (a local mp4 up to ${OMNI_MAX_UPLOAD_SECONDS}s, longer than 3s) + instruction → returns session_id.

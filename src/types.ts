@@ -65,7 +65,7 @@ export interface MediaListing {
 
 // ── Jobs ─────────────────────────────────────────────────────────────────────
 // "video-veo" is only read from v2.0 ledgers; nothing creates it any more.
-export type JobKind = "image-bg" | "video-veo" | "video-omni" | "music" | "batch";
+export type JobKind = "image-bg" | "video-veo" | "video-omni" | "music" | "speech" | "batch";
 export type JobState = "pending" | "running" | "retrying" | "complete" | "failed";
 
 export interface JobRecord {
