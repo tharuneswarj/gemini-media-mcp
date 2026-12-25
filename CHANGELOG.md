@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.1.0 — 2026-12-25
+
+### Added
+- Results show in a card inside Claude and other hosts that support MCP Apps: the image, or a player for video and audio, with its details and cost. The card follows a running job by itself. Buttons to extend, make variants or edit show the price first, and hand the request to Claude in the chat instead of spending by themselves. Hosts without MCP Apps work as before.
+- Speech is recorded as a job, so it counts in the spend ledger.
+
 ## 3.0.0 — 2026-12-25
 
 Renamed: gemini-media-mcp → **media-mcp**. Every tool prefix changes from `gemini_` to `media_`. The media folder, spend ledger, sessions and environment variables stay as they are.

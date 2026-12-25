@@ -121,7 +121,7 @@ function actions(job: CardJob): HTMLElement[] {
       const ok = await app.updateModelContext({ content: [{ type: "text", text: edit.context }] }).then((r) => !(r as { isError?: boolean }).isError, () => false);
       note.textContent = ok ? edit.hint : "Tell Claude in the chat what to change.";
     }));
-    if (job.kind !== "audio" && app.getHostContext()?.availableDisplayModes?.includes("fullscreen")) {
+    if (job.kind !== "audio" && !root.classList.contains("many") && app.getHostContext()?.availableDisplayModes?.includes("fullscreen")) {
       const expand = button("Expand", async () => {
         const full = app.getHostContext()?.displayMode === "fullscreen";
         await app.requestDisplayMode({ mode: full ? "inline" : "fullscreen" }).catch(() => undefined);

@@ -10,7 +10,7 @@ import { readFile } from "node:fs/promises";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Deps, JobRecord } from "../types.js";
-import { OMNI_MAX_TOTAL_SECONDS, VIDEO_MODELS, type ImageResolution, type VideoResolution } from "../constants.js";
+import { IMAGE_MODELS, MUSIC_MODELS, OMNI_MAX_TOTAL_SECONDS, TTS_MODEL_ID, VIDEO_MODELS, type ImageResolution, type VideoResolution } from "../constants.js";
 import { estimateCost, formatCost } from "../core/cost.js";
 import { errorResult } from "./shared.js";
 
@@ -21,6 +21,10 @@ const APP_ONLY = { ui: { resourceUri: CARD_URI, visibility: ["app"] } };
 /** Spread into a tool's config to show its result in the card. */
 export const CARD_META = { ui: { resourceUri: CARD_URI } };
 
+const MODEL_NAMES = new Map<string, string>([
+  ...[IMAGE_MODELS, VIDEO_MODELS, MUSIC_MODELS].flatMap((r) => Object.values(r)).map((m) => [m.id, m.name] as const),
+  [TTS_MODEL_ID, "Gemini 3.8 TTS"],
+]);
 const VARIANT_COUNT = 3;
 const MAX_CHUNK = 512 * 1024;
 
@@ -60,7 +64,7 @@ export async function describeJob(deps: Deps, job: JobRecord): Promise<CardJob> 
   const card: CardJob = {
     job_id: job.id, state: job.state, kind, files,
     prompt: job.prompt.length > 200 ? `${job.prompt.slice(0, 200)}…` : job.prompt,
-    details: [seconds && `${seconds}s`, p.resolution, p.aspect_ratio, p.voice, job.model].filter(Boolean).join(" · "),
+    details: [seconds && `${seconds}s`, p.resolution, p.aspect_ratio, p.voice, MODEL_NAMES.get(job.model) ?? job.model].filter(Boolean).join(" · "),
     cost: cost(job.estimatedCost),
     error: job.state === "failed" ? [job.error?.message, job.error?.guidance].filter(Boolean).join(" ") || "Generation failed."
       : job.state === "complete" && !first ? "The file has been moved or deleted." : undefined,

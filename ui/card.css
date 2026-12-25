@@ -1,4 +1,3 @@
-:root { color-scheme: light dark; }
 * { box-sizing: border-box; }
 body { margin: 0; background: transparent; color: var(--color-text-primary, light-dark(#141413, #faf9f5)); font: 400 var(--font-text-sm-size, 14px)/1.4 var(--font-sans, system-ui, sans-serif); }
 main { display: grid; gap: 12px; padding: 12px; }
