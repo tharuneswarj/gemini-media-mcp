@@ -1,5 +1,5 @@
 /**
- * gemini-media-mcp — error classification for upstream Gemini errors.
+ * media-mcp — error classification for upstream Gemini errors.
  * Classification is string-matching on error messages (the SDK doesn't give us
  * structured error codes we can rely on), so ORDER MATTERS. See notes above
  * classifyGeminiError().
@@ -31,7 +31,7 @@ export function classifyGeminiError(err: unknown): ClassifiedError {
     m.includes("content expired") || m.includes("session expired") ||
     (m.includes("403") && m.includes("expired"))
   ) {
-    return { kind: "expired_session", message, guidance: "The session expired upstream (sessions last ~48h). Start a fresh session: pass image_path (gemini_refine_image) or video_path (gemini_edit_video)." };
+    return { kind: "expired_session", message, guidance: "The session expired upstream (sessions last ~48h). Start a fresh session: pass image_path (media_refine_image) or video_path (media_edit_video)." };
   }
   if (
     m.includes("safety") || m.includes("prohibited") || m.includes("recitation") ||
@@ -43,13 +43,13 @@ export function classifyGeminiError(err: unknown): ClassifiedError {
     return { kind: "quota", message, guidance: "Rate/quota limit hit. Background jobs auto-retry. Check limits at https://aistudio.google.com/rate-limit" };
   }
   if (m.includes("503") || m.includes("unavailable") || m.includes("overloaded") || m.includes("500") || m.includes("internal") || m.includes("504") || m.includes("deadline")) {
-    return { kind: "overloaded", message, guidance: "Gemini is overloaded. Background jobs auto-retry with backoff; check gemini_status for recovery." };
+    return { kind: "overloaded", message, guidance: "Gemini is overloaded. Background jobs auto-retry with backoff; check media_status for recovery." };
   }
   if ((m.includes("404") || m.includes("not_found") || m.includes("not found")) && m.includes("model")) {
-    return { kind: "invalid_model", message, guidance: "Model ID not recognized — preview IDs drift. Run gemini_list_models and check https://aistudio.google.com/docs/models" };
+    return { kind: "invalid_model", message, guidance: "Model ID not recognized — preview IDs drift. Run media_list_models and check https://aistudio.google.com/docs/models" };
   }
   if (m.includes("fetch failed") || m.includes("econn") || m.includes("etimedout") || m.includes("socket") || m.includes("enotfound") || m.includes("eai_again") || m.includes("timed out") || m.includes("timeout")) {
     return { kind: "network", message, guidance: "Network failure reaching the API. Retried automatically in background jobs." };
   }
-  return { kind: "unknown", message, guidance: "Unexpected error. Check the message; if it mentions the model, verify IDs with gemini_list_models." };
+  return { kind: "unknown", message, guidance: "Unexpected error. Check the message; if it mentions the model, verify IDs with media_list_models." };
 }

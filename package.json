@@ -1,9 +1,9 @@
 {
-  "name": "gemini-media-mcp",
-  "version": "2.1.0",
-  "description": "Gemini media MCP server — images, video (Omni), music, TTS, batch — with persistent jobs and cost controls",
+  "name": "media-mcp",
+  "version": "3.0.0",
+  "description": "Media generation MCP server — images, video (Omni), music, TTS, batch — with persistent jobs and cost controls",
   "type": "module",
-  "bin": { "gemini-media-mcp": "dist/index.js" },
+  "bin": { "media-mcp": "dist/index.js" },
   "main": "dist/index.js",
   "scripts": {
     "build": "tsc",
@@ -12,12 +12,13 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "smoke": "tsx scripts/smoke.ts",
+    "live-check": "node scripts/live-check.mjs",
     "typecheck": "tsc -p tsconfig.check.json",
     "clean": "rimraf dist"
   },
   "license": "MIT",
   "author": "Tharun Eswar",
-  "repository": "github:tharuneswarj/gemini-media-mcp",
+  "repository": "github:tharuneswarj/media-mcp",
   "engines": { "node": ">=18" },
   "dependencies": {
     "@google/genai": "^2.11.0",

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * gemini-media-mcp — Gemini media generation MCP server (stdio entry).
+ * media-mcp — Gemini media generation MCP server (stdio entry).
  */
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { loadBrandKits, loadConfig } from "./config.js";
@@ -55,9 +55,9 @@ async function main(): Promise<void> {
 
   const server = buildServer(deps);
   await server.connect(new StdioServerTransport());
-  console.error("gemini-media-mcp v2 running (stdio)");
+  console.error("media-mcp v3 running (stdio)");
   console.error(`Media dir: ${config.mediaDir} | brand kits: ${Object.keys(brands).join(", ") || "none"}`);
-  console.error("Tools registered: 17");
+  console.error("Tools registered: 18");
 }
 
 main().catch((err) => {

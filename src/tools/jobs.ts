@@ -24,15 +24,15 @@ function jobJson(deps: Deps, job: JobRecord): Record<string, unknown> {
 }
 
 export function registerJobTools(server: McpServer, deps: Deps): void {
-  // ── gemini_get_job ────────────────────────────────────────────────────────
-  server.registerTool("gemini_get_job", {
+  // ── media_get_job ────────────────────────────────────────────────────────
+  server.registerTool("media_get_job", {
     title: "Get Job Status/Result",
     description: `Status and result of one background job (video, batch, music, or a pending image). Completed image jobs return the image inline; completed video jobs return a poster frame when ffmpeg is installed.`,
     inputSchema: z.object({ job_id: z.string() }).strict(),
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, async (params) => {
     const job = deps.registry.get(params.job_id);
-    if (!job) return errorResult(`Unknown job '${params.job_id}'.`, "See gemini_list_jobs for recent job ids.");
+    if (!job) return errorResult(`Unknown job '${params.job_id}'.`, "See media_list_jobs for recent job ids.");
     const media: ContentBlock[] = [];
     let tooLarge = false;
     if (job.state === "complete") {
@@ -59,8 +59,8 @@ export function registerJobTools(server: McpServer, deps: Deps): void {
     return { content: [jsonBlock(json), ...media] };
   });
 
-  // ── gemini_list_jobs ──────────────────────────────────────────────────────
-  server.registerTool("gemini_list_jobs", {
+  // ── media_list_jobs ──────────────────────────────────────────────────────
+  server.registerTool("media_list_jobs", {
     title: "List Jobs",
     description: "Recent background jobs (all kinds), newest first, with states, costs, and outputs.",
     inputSchema: z.object({
@@ -74,7 +74,7 @@ export function registerJobTools(server: McpServer, deps: Deps): void {
     return {
       content: [jsonBlock({
         jobs: jobs.map((j) => jobJson(deps, j)),
-        // Same ledger as gemini_status — same spendSummary() fields, same nested shape.
+        // Same ledger as media_status — same spendSummary() fields, same nested shape.
         // Labeled _utc: the registry buckets "today" by UTC day, not the caller's local day (IST is UTC+5:30).
         spend: {
           today_utc: formatCost(spend.todayUsd, deps.config), total: formatCost(spend.totalUsd, deps.config),
@@ -85,11 +85,11 @@ export function registerJobTools(server: McpServer, deps: Deps): void {
     };
   });
 
-  // ── gemini_status ─────────────────────────────────────────────────────────
-  server.registerTool("gemini_status", {
+  // ── media_status ─────────────────────────────────────────────────────────
+  server.registerTool("media_status", {
     title: "Service Health + Spend Dashboard",
     description: `One-call dashboard: Gemini API reachability (free ping), recent failure rates from YOUR job history (detects "model overloaded" streaks), in-flight jobs, and the spend ledger (today/total).
-deep:true additionally runs one real Lite image generation (~$0.03) as a true end-to-end probe — use when generations have been failing and you want to know if Gemini recovered. This is real spend and honors the same cost gate as generation tools: pass confirm_cost:true if $0.03 is above your confirmation threshold. Note: a stdio server cannot push "it's back online" notifications; failed jobs auto-retry with backoff instead, so re-check here or via gemini_list_jobs.`,
+deep:true additionally runs one real Lite image generation (~$0.03) as a true end-to-end probe — use when generations have been failing and you want to know if Gemini recovered. This is real spend and honors the same cost gate as generation tools: pass confirm_cost:true if $0.03 is above your confirmation threshold. Note: a stdio server cannot push "it's back online" notifications; failed jobs auto-retry with backoff instead, so re-check here or via media_list_jobs.`,
     inputSchema: z.object({ deep: z.boolean().optional(), confirm_cost: z.boolean().optional().describe("Set true to approve the deep probe's real generation call if its estimate exceeds the confirmation threshold.") }).strict(),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   }, async (params) => {

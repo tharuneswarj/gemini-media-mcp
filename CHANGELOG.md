@@ -1,11 +1,13 @@
 # Changelog
 
-## 2.1.0 — 2026-12-25
+## 3.0.0 — 2026-12-25
+
+Renamed: gemini-media-mcp → **media-mcp**. Every tool prefix changes from `gemini_` to `media_`. The media folder, spend ledger, sessions and environment variables stay as they are.
 
 ### Fixed
 - Video works on a live model again. Google shut down `gemini-omni-flash-preview` and every Veo 3.1 preview on 2026-10-22; video now uses `gemini-omni-1.2-flash` ($0.07/s at 720p, down from $0.10).
 - An image size the chosen model doesn't support is rejected before any paid call. One that only came from a brand kit is dropped instead.
-- A brand kit's image model no longer blocks `gemini_generate_video`.
+- A brand kit's image model no longer blocks `media_generate_video`.
 
 ### Changed
 - Default image model is `nano-banana-3`. `nano-banana-2` stays available; Google has deprecated it.
@@ -14,10 +16,14 @@
 - Video length defaults to 8s and is always sent, so the cost estimate matches the request.
 
 ### Added
+- `media_extend_video` on Omni: 3–10s per call, up to 30s in total, from a session or a file.
+- `last_frame` works again, for clips up to 10s. Reference images for video go from 3 to 6.
+- Edits and extensions fall back to uploading the local file when the upstream session has expired.
 - `lyria-4` music model. Video resolutions 360p, 1080p and 4K, and clips up to 15s.
 
 ### Breaking
-- Veo is gone, with `gemini_extend_video` and the `last_frame` and `negative_prompt` params. 17 tools remain.
+- Tool names, as above.
+- Veo is gone, with the `veo*` model names and the `negative_prompt` param. Put anything to avoid in the prompt.
 
 ## 2.0.0 — 2026-07-12
 

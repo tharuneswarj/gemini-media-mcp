@@ -1,5 +1,5 @@
 /**
- * gemini-media-mcp — image core: generate / edit / references / refine.
+ * media-mcp — image core: generate / edit / references / refine.
  *
  * Two call paths:
  *  - generateImageContent(): the plain generateContent path (generate, edit, references,

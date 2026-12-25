@@ -111,7 +111,7 @@ export function completeResponse(
   if (opts.inlineImages !== false) {
     for (const blob of opts.result.media) {
       if (!blob.mimeType.startsWith("image/")) continue;
-      // Same 4MB-ish cap as jobs.ts's gemini_get_job, applied to the in-memory base64 string
+      // Same 4MB-ish cap as jobs.ts's media_get_job, applied to the in-memory base64 string
       // directly (no disk stat needed here — the blob is already decoded in memory).
       if (blob.base64Data.length > INLINE_IMAGE_MAX_BASE64_CHARS) {
         tooLarge = true;
@@ -196,7 +196,7 @@ export async function runInteractiveImage(
         job_id: job.id,
         message: "Generation is taking longer than the interactive window. It continues in the background and will save to disk (with auto-retry on overload).",
         estimated_cost: opts.estimatedCost,
-        tip: "Check gemini_get_job or gemini_list_media in ~30-60s.",
+        tip: "Check media_get_job or media_list_media in ~30-60s.",
         ...opts.extra,
       })],
     };

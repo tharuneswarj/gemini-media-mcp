@@ -1,5 +1,5 @@
 /**
- * gemini-media-mcp — Omni video core: the Interactions API used for text/image/reference-to-video
+ * media-mcp — Omni video core: the Interactions API used for text/image/reference-to-video
  * generation and conversational video editing (Gemini Omni Flash).
  *
  * `generation_config.video_config.task` and `response_format` (type "video") both go through
@@ -22,14 +22,23 @@ import type { Deps, MediaBlob } from "../../types.js";
 import { VIDEO_MODELS } from "../../constants.js";
 import { createInteraction, type InteractionInputPart } from "./interactions.js";
 
+/** Google binds media to roles from plain language and the order of the inputs. An explicit `task`
+ *  allows only one image and no session chaining, so it is sent for single-image work only.
+ *  The old <FIRST_FRAME> / <IMAGE_REF_N> prompt tags are deprecated. */
+export const ROLE_PREFIX = {
+  keyframes: "Use the first image as the starting frame and the second image as the final frame. ",
+  references: "Use the given images as character, prop and style references, not as literal starting frames. ",
+  extend: "Extend this video. ",
+} as const;
+
 export type OmniTask = "text_to_video" | "image_to_video" | "reference_to_video" | "edit";
 
 export interface OmniParams {
   prompt: string;
-  task: OmniTask;
-  images?: MediaBlob[];        // first frame (image_to_video) or refs (reference_to_video; address as <IMAGE_REF_0>… in prompt)
-  inputVideoUri?: string;      // Files API uri of the video to edit
-  previousInteractionId?: string; // conversational video editing chain
+  task?: OmniTask; // omit to let the prompt decide (see ROLE_PREFIX)
+  images?: MediaBlob[];        // first frame, first + last frame, or references, in that order
+  inputVideoUri?: string;      // Files API uri of the video to edit or extend
+  previousInteractionId?: string; // continues an earlier generation, edit or extension
   aspectRatio?: string;        // "16:9" | "9:16"
   durationSeconds?: number;    // 3-15s
   resolution?: string;         // "360p" | "720p" | "1080p" | "4k" (upstream default 720p)
@@ -40,6 +49,7 @@ export interface OmniResult {
   media: MediaBlob[];   // inline (≤4MB clips)
   fileUris: string[];   // uri-delivered larger clips
   text?: string;
+  outputTokens?: number; // what Google bills video output on
 }
 
 export async function generateOmniVideo(deps: Deps, p: OmniParams): Promise<OmniResult> {
@@ -53,7 +63,7 @@ export async function generateOmniVideo(deps: Deps, p: OmniParams): Promise<Omni
     input,
     previousInteractionId: p.previousInteractionId,
     // The Interactions API rejects previous_interaction_id + video_config.task together; a continuation infers the edit task from the prior interaction.
-    generationConfig: p.previousInteractionId ? undefined : { video_config: { task: p.task } },
+    generationConfig: p.previousInteractionId || !p.task ? undefined : { video_config: { task: p.task } },
     responseFormat: {
       type: "video",
       delivery: "uri",
@@ -62,5 +72,6 @@ export async function generateOmniVideo(deps: Deps, p: OmniParams): Promise<Omni
       ...(p.durationSeconds ? { duration: `${p.durationSeconds}s` } : {}),
     },
   });
-  return { interactionId: ix.id, media: ix.media, fileUris: ix.fileUris, text: ix.text };
+  const usage = (ix.raw as { usage?: { total_output_tokens?: number } } | undefined)?.usage;
+  return { outputTokens: usage?.total_output_tokens, interactionId: ix.id, media: ix.media, fileUris: ix.fileUris, text: ix.text };
 }

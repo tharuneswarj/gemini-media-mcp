@@ -7,14 +7,14 @@ import { formatCost } from "../core/cost.js";
 import { jsonBlock } from "./shared.js";
 
 export function registerInfoTools(server: McpServer, deps: Deps): void {
-  // ── gemini_list_models ────────────────────────────────────────────────────
-  server.registerTool("gemini_list_models", {
+  // ── media_list_models ────────────────────────────────────────────────────
+  server.registerTool("media_list_models", {
     title: "List Models & Pricing",
     description: "All models this server exposes (image, video, music, TTS) with friendly names, IDs, pricing, and supported options.",
     inputSchema: z.object({}).strict(),
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, async () => {
-    const lines = ["# gemini-media-mcp models\n"];
+    const lines = ["# media-mcp models\n"];
     lines.push("## Images (per image; batch = 50% off)\n");
     for (const [key, m] of Object.entries(IMAGE_MODELS)) {
       const tiers = Object.entries(PRICING.image[m.id] ?? {}).map(([r, p]) => `${r} ${formatCost(p, deps.config)}`).join(" / ");
@@ -36,10 +36,10 @@ export function registerInfoTools(server: McpServer, deps: Deps): void {
     return { content: [{ type: "text", text: lines.join("\n") }] };
   });
 
-  // ── gemini_list_media ─────────────────────────────────────────────────────
-  server.registerTool("gemini_list_media", {
+  // ── media_list_media ─────────────────────────────────────────────────────
+  server.registerTool("media_list_media", {
     title: "List Generated Media",
-    description: "Generated images/videos/audio, newest first, with prompt snippets from sidecars. Replaces v1's gemini_list_images.",
+    description: "Generated images/videos/audio, newest first, with prompt snippets from sidecars. Replaces v1's media_list_images.",
     inputSchema: z.object({
       type: z.enum(["image", "video", "audio", "all"]).optional(),
       output_dir: z.string().optional(),
@@ -68,10 +68,10 @@ export function registerInfoTools(server: McpServer, deps: Deps): void {
     return { content: [{ type: "text", text: lines.join("\n") }] };
   });
 
-  // ── gemini_list_references ────────────────────────────────────────────────
-  server.registerTool("gemini_list_references", {
+  // ── media_list_references ────────────────────────────────────────────────
+  server.registerTool("media_list_references", {
     title: "List Reference Folders",
-    description: "Reference-image folders (for gemini_generate_with_references and brand kits) with image counts. Default base: <media_dir>/references/.",
+    description: "Reference-image folders (for media_generate_with_references and brand kits) with image counts. Default base: <media_dir>/references/.",
     inputSchema: z.object({ references_dir: z.string().optional() }).strict(),
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, async (params) => {
@@ -84,8 +84,8 @@ export function registerInfoTools(server: McpServer, deps: Deps): void {
     return { content: [{ type: "text", text: lines.join("\n") }] };
   });
 
-  // ── gemini_brand_kits ─────────────────────────────────────────────────────
-  server.registerTool("gemini_brand_kits", {
+  // ── media_brand_kits ─────────────────────────────────────────────────────
+  server.registerTool("media_brand_kits", {
     title: "List Brand Kits",
     description: "Brand kits from brands.json at the media root (re-read on every call — edits apply without restart). A kit bundles reference_folder, style_prefix, and defaults; use via the `brand` param on generation tools.",
     inputSchema: z.object({}).strict(),

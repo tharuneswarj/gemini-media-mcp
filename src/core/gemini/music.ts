@@ -1,5 +1,5 @@
 /**
- * gemini-media-mcp — music generation via Lyria 3.
+ * media-mcp — music generation via Lyria 3.
  *
  * DOC-CHECK (2026-07-12, Task 12 Step 1): ai.google.dev/gemini-api/docs/music-generation (the plan's
  * cited /docs/music 404s — the live path is /docs/music-generation) confirms Lyria 3 runs through the

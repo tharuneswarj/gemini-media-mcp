@@ -60,13 +60,13 @@ async function readImages(deps: Deps, paths: string[]): Promise<MediaBlob[] | st
 }
 
 export function registerImageTools(server: McpServer, deps: Deps): void {
-  // ── gemini_generate_image ──────────────────────────────────────────────────
-  server.registerTool("gemini_generate_image", {
+  // ── media_generate_image ──────────────────────────────────────────────────
+  server.registerTool("media_generate_image", {
     title: "Generate Image with Gemini",
     description: `Generate an image from a text prompt (Nano Banana family). Also does video-to-image: pass video_path to pull a styled still/cover from a video.
 
 Saves to disk + returns the image inline. Cost appears in every response (estimated_cost). Draft cheaply with model:'nano-banana-2-lite', finalize with the default or 'nano-banana-pro'.
-If generation exceeds ~50s you get status:"pending" with a job_id — the image still saves in the background (with auto-retry on overload). Check gemini_get_job.
+If generation exceeds ~50s you get status:"pending" with a job_id — the image still saves in the background (with auto-retry on overload). Check media_get_job.
 Prompting: describe the scene narratively (subject, camera, lighting, mood); state any exact text to render. Or set enhance_prompt:true to have a cheap text model expand your prompt (the expansion is returned so you can learn/reuse it).`,
     inputSchema: z.object({
       prompt: z.string().min(1).max(5000).describe("Descriptive generation prompt."),
@@ -115,13 +115,13 @@ Prompting: describe the scene narratively (subject, camera, lighting, mood); sta
     });
   });
 
-  // ── gemini_edit_image ──────────────────────────────────────────────────────
-  server.registerTool("gemini_edit_image", {
+  // ── media_edit_image ──────────────────────────────────────────────────────
+  server.registerTool("media_edit_image", {
     title: "Edit Image with Gemini",
     description: `Edit existing image(s) with a text instruction: background swaps, lighting, object add/remove, style transfer, combining multiple inputs.
 
 SKETCH-OVER WORKFLOW: draw arrows/circles/notes on a copy of the image (any tool), pass the annotated image here with an instruction like "apply the annotated changes: replace the circled lamp with a plant; brighten the area marked by the arrow" — the model interprets the markup. Works because Nano Banana reads annotations as semantic instructions.
-Multiple image_paths let you combine/compose (e.g. put product from image 1 into scene of image 2). For iterative refinement chains, prefer gemini_refine_image (no image re-send per turn).`,
+Multiple image_paths let you combine/compose (e.g. put product from image 1 into scene of image 2). For iterative refinement chains, prefer media_refine_image (no image re-send per turn).`,
     inputSchema: z.object({
       prompt: z.string().min(1).max(5000).describe("What to change."),
       image_paths: z.array(z.string()).max(MAX_REFERENCE_IMAGES).optional().describe("Source image path(s). First is the primary edit target."),
@@ -152,8 +152,8 @@ Multiple image_paths let you combine/compose (e.g. put product from image 1 into
     });
   });
 
-  // ── gemini_generate_with_references ───────────────────────────────────────
-  server.registerTool("gemini_generate_with_references", {
+  // ── media_generate_with_references ───────────────────────────────────────
+  server.registerTool("media_generate_with_references", {
     title: "Generate Image with Reference Images",
     description: `Generate keeping a character/mascot/product consistent with reference images (up to 14; nano-banana-pro strongest: 6 object + 5 character refs).
 
@@ -173,7 +173,7 @@ Give 3-5 clean refs from different angles/expressions. Describe the NEW scene re
     let refs: MediaBlob[];
     if (merged.reference_folder) {
       const loaded = await deps.storage.loadReferenceImages(merged.reference_folder, maxRefs);
-      if (loaded.length === 0) return errorResult(`No images found in reference folder '${merged.reference_folder}'.`, "Check gemini_list_references for available folders.");
+      if (loaded.length === 0) return errorResult(`No images found in reference folder '${merged.reference_folder}'.`, "Check media_list_references for available folders.");
       refs = loaded;
     } else if (params.reference_paths?.length) {
       const read = await readImages(deps, params.reference_paths.slice(0, maxRefs));
@@ -198,11 +198,11 @@ Give 3-5 clean refs from different angles/expressions. Describe the NEW scene re
     });
   });
 
-  // ── gemini_generate_variants ──────────────────────────────────────────────
-  server.registerTool("gemini_generate_variants", {
+  // ── media_generate_variants ──────────────────────────────────────────────
+  server.registerTool("media_generate_variants", {
     title: "Generate Multiple Image Variants",
     description: `Fire 2-4 parallel generations of the same prompt (background jobs) and pick the best. All save to disk as they finish; returns job ids immediately.
-max_budget (USD) trims the count to fit — e.g. 4 lite drafts under $0.15. For bigger runs (5+ images) use gemini_batch_generate instead (no count cap, 50% cheaper).`,
+max_budget (USD) trims the count to fit — e.g. 4 lite drafts under $0.15. For bigger runs (5+ images) use media_batch_generate instead (no count cap, 50% cheaper).`,
     inputSchema: z.object({
       prompt: z.string().min(1).max(5000),
       count: z.number().int().min(2).max(4).optional().describe("How many variants (default 3)."),
@@ -262,13 +262,13 @@ max_budget (USD) trims the count to fit — e.g. 4 lite drafts under $0.15. For 
         estimated_total_cost: total,
         estimated_cost_display: formatCost(total, deps.config),
         note: trimNote,
-        tip: "Variants save as they finish. Check gemini_list_jobs or gemini_list_media in 30-90s.",
+        tip: "Variants save as they finish. Check media_list_jobs or media_list_media in 30-90s.",
       })],
     };
   });
 
-  // ── gemini_refine_image ───────────────────────────────────────────────────
-  server.registerTool("gemini_refine_image", {
+  // ── media_refine_image ───────────────────────────────────────────────────
+  server.registerTool("media_refine_image", {
     title: "Refine Image (multi-turn session)",
     description: `Iteratively refine an image across turns WITHOUT re-sending it each time (Interactions API sessions).
 Start: pass image_path (any local image) + instruction → returns session_id.
@@ -321,7 +321,7 @@ If the upstream session expires, the tool automatically restarts from the last o
         })).sessionId;
       }
     }
-    // sessionId lands in job meta so a lost response is recoverable via gemini_get_job.
+    // sessionId lands in job meta so a lost response is recoverable via media_get_job.
     await deps.registry.update(job.id, {
       state: "complete", outputs: saved.map((s) => s.filePath),
       meta: { ...deps.registry.get(job.id)?.meta, sessionId },

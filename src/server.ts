@@ -8,7 +8,7 @@ import { registerJobTools } from "./tools/jobs.js";
 import { registerInfoTools } from "./tools/info.js";
 
 export function buildServer(deps: Deps): McpServer {
-  const server = new McpServer({ name: "gemini-media-mcp", version: "2.0.0" });
+  const server = new McpServer({ name: "media-mcp", version: "3.0.0" });
   registerImageTools(server, deps);
   registerVideoTools(server, deps);
   registerAudioTools(server, deps);

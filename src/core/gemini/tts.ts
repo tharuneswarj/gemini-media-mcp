@@ -1,5 +1,5 @@
 /**
- * gemini-media-mcp — text-to-speech via Gemini TTS.
+ * media-mcp — text-to-speech via Gemini TTS.
  *
  * DOC-CHECK (2026-07-12, Task 12 Step 1): ai.google.dev/gemini-api/docs/speech-generation documents
  * `gemini-3.1-flash-tts-preview` through the INTERACTIONS API (`client.interactions.create`), not the

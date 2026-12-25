@@ -1,5 +1,5 @@
 /**
- * gemini-media-mcp — Interactions API wrapper (image refinement, Omni video, Lyria music).
+ * media-mcp — Interactions API wrapper (image refinement, Omni video, Lyria music).
  *
  * The Interactions API is Google's mid-2026 surface for multi-turn media generation and
  * refinement. The installed SDK (@google/genai 2.11.0) exposes `ai.interactions.create`

@@ -1,5 +1,5 @@
 /**
- * gemini-media-mcp — model registries, pricing, limits.
+ * media-mcp — model registries, pricing, limits.
  * All model IDs live HERE and nowhere else. Preview IDs drift; update this file only.
  * Verified against Google's docs (now at aistudio.google.com/docs) on 2026-12-25.
  */
@@ -104,9 +104,12 @@ export const ASPECT_RATIOS = [
 
 export const VIDEO_ASPECT_RATIOS = ["16:9", "9:16"] as const;
 export const OMNI_DEFAULT_SECONDS = 8; // always sent on generation, so the estimate matches the request
+export const OMNI_MAX_KEYFRAME_SECONDS = 10; // first→last frame clips
+export const OMNI_MAX_TOTAL_SECONDS = 30; // a clip plus all its extensions
+export const OMNI_MAX_UPLOAD_SECONDS = 10; // source clips sent for editing or extension
 export const OMNI_ASSUMED_SECONDS = 10; // edits keep the source length; inputs are documented as ≤10s
 export const MAX_REFERENCE_IMAGES = 14; // images
-export const VIDEO_MAX_REFERENCE_IMAGES = 3;
+export const VIDEO_MAX_REFERENCE_IMAGES = 6;
 export const SAFE_TIMEOUT_MS = 50_000;
 export const BATCH_POLL_INTERVAL_MS = 60_000;
 export const BATCH_POLL_DEADLINE_MS = 26 * 3_600_000; // stop polling a batch after 26h (target turnaround is ≤24h)
@@ -120,4 +123,4 @@ export const BATCH_POLL_DEADLINE_MS = 26 * 3_600_000; // stop polling a batch af
 export const INLINE_IMAGE_MAX_BYTES = 4 * 1024 * 1024; // 4MB, checked via fs.stat on the saved file
 export const INLINE_IMAGE_MAX_BASE64_CHARS = 5_600_000; // ~4MB of base64 text, checked on the in-memory blob
 
-export const DEFAULT_MEDIA_DIR = path.join(os.homedir(), "gemini-media");
+export const DEFAULT_MEDIA_DIR = path.join(os.homedir(), "media");

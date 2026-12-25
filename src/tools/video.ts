@@ -1,5 +1,5 @@
 /**
- * gemini-media-mcp — video tools: generate and conversational edit, both on Gemini Omni.
+ * media-mcp — video tools: generate, extend and conversational edit, all on Gemini Omni.
  *
  * Video is ALWAYS async (SPEC §3.3): tools validate → cost-gate → register job → launch a
  * background runner → return the job id immediately. Runners live here (tool-layer
@@ -9,14 +9,14 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Deps, JobRecord, MediaBlob, Sidecar } from "../types.js";
-import { OMNI_DEFAULT_SECONDS, VIDEO_ASPECT_RATIOS, VIDEO_MAX_REFERENCE_IMAGES, VIDEO_MODELS, resolveModel } from "../constants.js";
+import { OMNI_ASSUMED_SECONDS, OMNI_DEFAULT_SECONDS, OMNI_MAX_KEYFRAME_SECONDS, OMNI_MAX_TOTAL_SECONDS, OMNI_MAX_UPLOAD_SECONDS, VIDEO_ASPECT_RATIOS, VIDEO_MAX_REFERENCE_IMAGES, VIDEO_MODELS, resolveModel } from "../constants.js";
 import type { VideoResolution } from "../constants.js";
 import { applyBrand } from "../config.js";
 import { checkBudget, estimateCost, formatCost } from "../core/cost.js";
 import { classifyGeminiError, isRetryable } from "../core/errors.js";
 import { uploadFileAndWait } from "../core/gemini/files.js";
 import { downloadFromUri } from "../core/gemini/interactions.js";
-import { generateOmniVideo } from "../core/gemini/video-omni.js";
+import { generateOmniVideo, ROLE_PREFIX, type OmniParams, type OmniResult } from "../core/gemini/video-omni.js";
 import { enhancePrompt } from "../core/gemini/prompt-enhancer.js";
 import { errorResult, jsonBlock, type ToolResult } from "./shared.js";
 
@@ -44,7 +44,7 @@ export async function retrying<T>(deps: Deps, jobId: string, fn: () => Promise<T
 
 async function saveVideoOutput(
   deps: Deps, job: JobRecord, bytes: Buffer,
-  extra: { remoteVideoUri?: string; interactionId?: string; sessionId?: string }
+  extra: { remoteVideoUri?: string; interactionId?: string; sessionId?: string; outputTokens?: number }
 ): Promise<{ filePath: string; sidecar: Sidecar }> {
   const meta = (job.meta ?? {}) as { prefix?: string; outputDir?: string; params?: Record<string, unknown> };
   const saved = await deps.storage.saveMedia({
@@ -53,7 +53,7 @@ async function saveVideoOutput(
   });
   const sidecar: Sidecar = {
     prompt: job.prompt, model: job.model,
-    params: { ...(meta.params ?? {}), remote_video: extra.remoteVideoUri, interaction_id: extra.interactionId },
+    params: { ...(meta.params ?? {}), remote_video: extra.remoteVideoUri, interaction_id: extra.interactionId, output_tokens: extra.outputTokens },
     estimated_cost: job.estimatedCost, created: new Date().toISOString(),
     job_id: job.id, session_id: extra.sessionId,
   };
@@ -73,7 +73,7 @@ async function failJob(deps: Deps, jobId: string, err: unknown): Promise<void> {
 /** Background runner: Omni interaction → (inline | uri download) → save (+ session for edits). */
 export function runOmniJob(
   deps: Deps, job: JobRecord,
-  make: () => Promise<{ interactionId: string; media: MediaBlob[]; fileUris: string[]; text?: string }>,
+  make: () => Promise<OmniResult>,
   sessionSeed?: { existingSessionId?: string }
 ): void {
   void (async () => {
@@ -90,7 +90,7 @@ export function runOmniJob(
       }
       let sessionId = sessionSeed?.existingSessionId;
       const { filePath: savedPath, sidecar } = await saveVideoOutput(deps, job, bytes, {
-        interactionId: result.interactionId, sessionId,
+        interactionId: result.interactionId, sessionId, outputTokens: result.outputTokens,
       });
       if (result.interactionId) {
         if (sessionId && deps.sessions.get(sessionId)) {
@@ -103,7 +103,7 @@ export function runOmniJob(
           // Re-read live meta: `job` was captured at launch and may be stale by now.
           await deps.registry.update(job.id, { meta: { ...deps.registry.get(job.id)?.meta, sessionId } });
           // The sidecar was written before this session existed — rewrite it so the file on disk
-          // carries the session id too (gemini_list_media/sidecar readers see it, not just the job).
+          // carries the session id too (media_list_media/sidecar readers see it, not just the job).
           await deps.storage.writeSidecar(savedPath, { ...sidecar, session_id: sessionId });
         }
       }
@@ -128,6 +128,51 @@ export function failOrphanedVideoJobs(deps: Deps): void {
   }
 }
 
+interface VideoSource {
+  previousInteractionId?: string;
+  path?: string;          // local copy, used when there is no interaction to continue or it has expired
+  totalSeconds?: number;  // known only for clips this server made with v2.1 or later
+  resolution?: VideoResolution;
+}
+
+/** Work out what an edit or extension continues from: a session, or a file and its sidecar. */
+async function resolveSource(deps: Deps, args: { session_id?: string; video_path?: string }): Promise<VideoSource | ToolResult> {
+  if (!args.session_id && !args.video_path) return errorResult("Provide video_path or session_id.");
+  let path = args.video_path;
+  let previousInteractionId: string | undefined;
+  if (args.session_id) {
+    // A second job on a running session would chain off a stale interaction id and fork the
+    // session: the runner updates lastInteractionId only when its video lands.
+    const busy = deps.registry.incomplete().some((j) =>
+      j.kind === "video-omni" && (j.meta?.params as { session?: string } | undefined)?.session === args.session_id
+    );
+    if (busy) return errorResult("Another job on this session is still running.", "Poll media_get_job for it, then retry.");
+    const session = deps.sessions.get(args.session_id);
+    if (!session) return errorResult(`Unknown session '${args.session_id}'.`, "Use the session_id returned by an earlier video job, or pass video_path.");
+    if (session.mediaKind !== "video") return errorResult(`Session '${args.session_id}' is an image session.`, "Use media_refine_image for it.");
+    previousInteractionId = session.lastInteractionId;
+    path = session.lastOutputPath;
+  }
+  const sidecar = path ? await deps.storage.readSidecar(path) : null;
+  const p = (sidecar?.params ?? {}) as { interaction_id?: string; total_seconds?: number; resolution?: VideoResolution };
+  if (!previousInteractionId && sidecar?.model === OMNI_ID) previousInteractionId = p.interaction_id;
+  return { previousInteractionId, path, totalSeconds: p.total_seconds, resolution: p.resolution };
+}
+
+/** Continue upstream when possible. Falls back to uploading the local file when there is nothing to continue or it expired. */
+async function continueVideo(deps: Deps, source: VideoSource, req: Omit<OmniParams, "previousInteractionId" | "inputVideoUri">): Promise<OmniResult> {
+  if (source.previousInteractionId) {
+    try {
+      return await generateOmniVideo(deps, { ...req, previousInteractionId: source.previousInteractionId });
+    } catch (err) {
+      const tooLong = (source.totalSeconds ?? 0) > OMNI_MAX_UPLOAD_SECONDS;
+      if (classifyGeminiError(err).kind !== "expired_session" || !source.path || tooLong) throw err;
+    }
+  }
+  const inputVideoUri = (await uploadFileAndWait(deps.ai, source.path as string, "video/mp4")).uri;
+  return generateOmniVideo(deps, { ...req, inputVideoUri });
+}
+
 const generatingResponse = (deps: Deps, jobId: string, est: number, extra?: Record<string, unknown>): ToolResult => ({
   content: [jsonBlock({
     status: "generating",
@@ -135,27 +180,28 @@ const generatingResponse = (deps: Deps, jobId: string, est: number, extra?: Reco
     estimated_cost: est,
     estimated_cost_display: formatCost(est, deps.config),
     expected_time: "11s to ~6min depending on load",
-    tip: "Poll gemini_get_job with this job_id. The mp4 saves to the videos/ folder automatically.",
+    tip: "Poll media_get_job with this job_id. The mp4 saves to the videos/ folder automatically.",
     ...extra,
   })],
 });
 
 export function registerVideoTools(server: McpServer, deps: Deps): void {
-  // ── gemini_generate_video ─────────────────────────────────────────────────
-  server.registerTool("gemini_generate_video", {
+  // ── media_generate_video ─────────────────────────────────────────────────
+  server.registerTool("media_generate_video", {
     title: "Generate Video (Omni)",
     description: `Text-to-video and image-to-video with Gemini Omni 1.2, native audio included. Returns a job_id immediately; the mp4 saves in the background.
 
 COST/SEC: 360p $0.023 | 720p $0.07 (default) | 1080p $0.104 | 4k $0.209. 1080p and 4k are upscaled. Default length ${OMNI_DEFAULT_SECONDS}s.
-Use first_frame for image-to-video OR reference_paths for character/product consistency, not both.
-Longer sequences: feed clip N's final frame as clip N+1's first_frame.
-Generations return a session (visible via gemini_get_job) usable with gemini_edit_video.
+first_frame animates an image. Add last_frame to move from one image to the other (max ${OMNI_MAX_KEYFRAME_SECONDS}s; pass the same image twice for a loop). reference_paths keeps characters or products consistent; it can't be combined with first_frame.
+Longer sequences: media_extend_video continues a clip up to ${OMNI_MAX_TOTAL_SECONDS}s in total.
+Generations return a session (visible via media_get_job) usable with media_edit_video and media_extend_video.
 9:16 for reels/stories, 16:9 for landscape. Prompt with subject+action, camera movement, lighting, mood, audio cues (or enhance_prompt:true). Put anything to avoid in the prompt itself.`,
     inputSchema: z.object({
       prompt: z.string().min(1).max(4000),
       model: z.string().optional().describe("omni (default and only video model; Google shut down Veo in October 2026)."),
       first_frame: z.string().optional().describe("Image path used as the first frame (image-to-video)."),
-      reference_paths: z.array(z.string()).max(VIDEO_MAX_REFERENCE_IMAGES).optional().describe("Up to 3 reference images, addressed as <IMAGE_REF_0>… in the prompt."),
+      last_frame: z.string().optional().describe("Image path the clip ends on. Needs first_frame."),
+      reference_paths: z.array(z.string()).max(VIDEO_MAX_REFERENCE_IMAGES).optional().describe("Up to 6 reference images. Refer to them in plain words by order or content, e.g. \"the woman from the first image\"."),
       aspect_ratio: z.enum(VIDEO_ASPECT_RATIOS).optional(),
       resolution: z.enum(["360p", "720p", "1080p", "4k"]).optional().describe("Default 720p."),
       duration_seconds: z.number().int().min(3).max(15).optional().describe(`3-15s, default ${OMNI_DEFAULT_SECONDS}.`),
@@ -185,18 +231,24 @@ Generations return a session (visible via gemini_get_job) usable with gemini_edi
       aspectRatio = undefined;
     }
     if (params.first_frame && params.reference_paths?.length) {
-      return errorResult("Omni takes first_frame OR reference_paths, not both.", "Use first_frame for image-to-video, or reference_paths for reference-to-video (address them as <IMAGE_REF_0>… in the prompt).");
+      return errorResult("Omni takes first_frame OR reference_paths, not both.", "Use first_frame to animate an image, or reference_paths to keep a subject consistent.");
+    }
+    if (params.last_frame && !params.first_frame) {
+      return errorResult("last_frame requires first_frame.", "Provide first_frame as well, or drop last_frame.");
     }
 
     const resolution = params.resolution ?? "720p";
     const durationSeconds = params.duration_seconds ?? OMNI_DEFAULT_SECONDS;
+    if (params.last_frame && durationSeconds > OMNI_MAX_KEYFRAME_SECONDS) {
+      return errorResult(`Clips with a last_frame can be at most ${OMNI_MAX_KEYFRAME_SECONDS}s.`, "Lower duration_seconds, or drop last_frame.");
+    }
     const est = estimateCost({ kind: "video", model, resolution, durationSeconds });
     const budget = checkBudget(est, params.confirm_cost ?? false, deps.config);
     if (!budget.ok) return errorResult(budget.message);
 
     // Load local image inputs
     const images: MediaBlob[] = [];
-    for (const p of params.first_frame ? [params.first_frame] : params.reference_paths ?? []) {
+    for (const p of params.first_frame ? [params.first_frame, ...(params.last_frame ? [params.last_frame] : [])] : params.reference_paths ?? []) {
       const img = await deps.storage.readFileAsBase64(p);
       if (!img) return errorResult(`Could not read image: '${p}'`);
       images.push({ base64Data: img.base64Data, mimeType: img.mimeType });
@@ -210,22 +262,68 @@ Generations return a session (visible via gemini_get_job) usable with gemini_edi
       meta: {
         prefix: params.prefix ?? "video", outputDir: params.output_dir,
         params: {
-          aspect_ratio: aspectRatio, resolution, duration_seconds: durationSeconds,
-          first_frame: params.first_frame, reference_paths: params.reference_paths, brand: params.brand,
+          aspect_ratio: aspectRatio, resolution, duration_seconds: durationSeconds, total_seconds: durationSeconds,
+          first_frame: params.first_frame, last_frame: params.last_frame, reference_paths: params.reference_paths, brand: params.brand,
         },
       },
     });
-    const task = params.first_frame ? "image_to_video" : images.length ? "reference_to_video" : "text_to_video";
-    runOmniJob(deps, job, () => generateOmniVideo(deps, { prompt, task, images, aspectRatio, resolution, durationSeconds }));
+    const task = params.last_frame || params.reference_paths?.length ? undefined : params.first_frame ? "image_to_video" : "text_to_video";
+    const rolePrefix = params.last_frame ? ROLE_PREFIX.keyframes : params.reference_paths?.length ? ROLE_PREFIX.references : "";
+    runOmniJob(deps, job, () => generateOmniVideo(deps, { prompt: rolePrefix + prompt, task, images, aspectRatio, resolution, durationSeconds }));
     return generatingResponse(deps, job.id, est, { model });
   });
 
-  // ── gemini_edit_video ─────────────────────────────────────────────────────
-  server.registerTool("gemini_edit_video", {
+  // ── media_extend_video ───────────────────────────────────────────────────
+  server.registerTool("media_extend_video", {
+    title: "Extend Video (Omni)",
+    description: `Continue a video by 3-10 seconds per call, up to ${OMNI_MAX_TOTAL_SECONDS}s in total. Returns a job_id immediately.
+Pass session_id or video_path of a clip this server made, or video_path of any local mp4 up to ${OMNI_MAX_UPLOAD_SECONDS}s. Describe what happens next, how the sound carries on, and whether the shot continues or cuts.
+Keeps the source's resolution. Estimated on the added seconds: $0.07/s at 720p.`,
+    inputSchema: z.object({
+      prompt: z.string().min(1).max(2000).describe("What happens next."),
+      session_id: z.string().optional().describe("Continue the latest video of this session."),
+      video_path: z.string().optional().describe("Local mp4 to continue."),
+      duration_seconds: z.number().int().min(3).max(10).optional().describe(`Seconds to add, default ${OMNI_DEFAULT_SECONDS}.`),
+      prefix: z.string().optional(),
+      output_dir: z.string().optional(),
+      confirm_cost: z.boolean().optional(),
+    }).strict(),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  }, async (params) => {
+    const source = await resolveSource(deps, params);
+    if ("content" in source) return source;
+    const add = params.duration_seconds ?? OMNI_DEFAULT_SECONDS;
+    if (source.totalSeconds !== undefined && source.totalSeconds + add > OMNI_MAX_TOTAL_SECONDS) {
+      const left = OMNI_MAX_TOTAL_SECONDS - source.totalSeconds;
+      return errorResult(`This video is ${source.totalSeconds}s; adding ${add}s passes the ${OMNI_MAX_TOTAL_SECONDS}s limit.`, left >= 3 ? `Use duration_seconds ${left} or less.` : "It can't be extended further. Start a new clip from its last frame.");
+    }
+    const resolution = source.resolution ?? "720p";
+    const est = estimateCost({ kind: "video", model: OMNI_ID, resolution, durationSeconds: add });
+    const budget = checkBudget(est, params.confirm_cost ?? false, deps.config);
+    if (!budget.ok) return errorResult(budget.message);
+    const job = await deps.registry.create({
+      kind: "video-omni", model: OMNI_ID, prompt: params.prompt, estimatedCost: est,
+      meta: {
+        prefix: params.prefix ?? "extended", outputDir: params.output_dir,
+        params: {
+          source: source.path, session: params.session_id, resolution, duration_seconds: add,
+          total_seconds: source.totalSeconds === undefined ? undefined : source.totalSeconds + add,
+        },
+      },
+    });
+    runOmniJob(deps, job, () => continueVideo(deps, source, {
+      prompt: ROLE_PREFIX.extend + params.prompt, resolution, durationSeconds: add,
+    }), { existingSessionId: params.session_id });
+    return generatingResponse(deps, job.id, est);
+  });
+
+  // ── media_edit_video ─────────────────────────────────────────────────────
+  server.registerTool("media_edit_video", {
     title: "Edit Video conversationally (Omni)",
     description: `Edit a video with a text instruction via Gemini Omni — change elements, restyle, adjust audio — preserving unedited content.
-Start: video_path (a local mp4 ≤10s; >3s works best) + instruction → returns session_id.
-Continue: session_id + next instruction (no re-upload). Sessions live ~48h server-side — an older session_id returns "expired"; start fresh with video_path. ~$0.70/edit (10s at $0.07/s). Input uploads via the Files API (up to 120s to process); source videos ≤3s are rejected upstream. Uploading large videos can take a while — keep inputs ≤10s / small files.`,
+Start: video_path (a local mp4 up to ${OMNI_MAX_UPLOAD_SECONDS}s, longer than 3s) + instruction → returns session_id.
+Continue: session_id + next instruction (no re-upload). If the session expired upstream, the last local file is uploaded instead.
+Keep instructions short and end with "Keep everything else the same." Output is 720p, about $0.07 per second of video.`,
     inputSchema: z.object({
       instruction: z.string().min(1).max(2000),
       video_path: z.string().optional().describe("Start a session: local mp4 to edit (4-10s)."),
@@ -236,41 +334,19 @@ Continue: session_id + next instruction (no re-upload). Sessions live ~48h serve
     }).strict(),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   }, async (params) => {
-    if (!params.video_path && !params.session_id) return errorResult("Provide video_path (start) or session_id (continue).");
-    const est = estimateCost({ kind: "video", model: OMNI_ID, resolution: "720p" });
+    const source = await resolveSource(deps, params);
+    if ("content" in source) return source;
+    const est = estimateCost({ kind: "video", model: OMNI_ID, resolution: "720p", durationSeconds: source.totalSeconds ?? OMNI_ASSUMED_SECONDS });
     const budget = checkBudget(est, params.confirm_cost ?? false, deps.config);
     if (!budget.ok) return errorResult(budget.message);
-
-    let previousInteractionId: string | undefined;
-    let inputVideoUri: string | undefined;
-    if (params.session_id) {
-      // A second edit while one is in flight would chain off a stale interaction id and
-      // fork the session — the runner updates lastInteractionId only when the edit lands.
-      const busy = deps.registry.incomplete().some((j) =>
-        j.kind === "video-omni" && (j.meta?.params as { session?: string } | undefined)?.session === params.session_id
-      );
-      if (busy) return errorResult("A previous edit on this session is still running.", "Poll gemini_get_job for the running job, then retry this edit.");
-      const session = deps.sessions.get(params.session_id);
-      if (!session) return errorResult(`Unknown session '${params.session_id}'.`, "Use the session_id returned by a previous edit, or pass video_path to start fresh.");
-      previousInteractionId = session.lastInteractionId;
-    } else {
-      try {
-        // Default 120_000ms timeout — large local videos can legitimately take a while to
-        // reach ACTIVE; the tool description above sets that expectation.
-        // TODO: move this upload inside the background job in a later pass — it currently
-        // blocks the interactive response for the whole upload+processing wait.
-        inputVideoUri = (await uploadFileAndWait(deps.ai, params.video_path as string, "video/mp4")).uri;
-      } catch (err) {
-        return errorResult(`Video upload failed: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
     const job = await deps.registry.create({
       kind: "video-omni", model: OMNI_ID, prompt: params.instruction, estimatedCost: est,
-      meta: { prefix: params.prefix ?? "video-edit", outputDir: params.output_dir, params: { source: params.video_path, session: params.session_id } },
+      meta: {
+        prefix: params.prefix ?? "video-edit", outputDir: params.output_dir,
+        params: { source: source.path, session: params.session_id, resolution: "720p", total_seconds: source.totalSeconds },
+      },
     });
-    runOmniJob(deps, job, () => generateOmniVideo(deps, {
-      prompt: params.instruction, task: "edit", inputVideoUri, previousInteractionId,
-    }), { existingSessionId: params.session_id });
-    return generatingResponse(deps, job.id, est, { note: "The response of gemini_get_job will include the session_id for follow-up edits." });
+    runOmniJob(deps, job, () => continueVideo(deps, source, { prompt: params.instruction, task: "edit" }), { existingSessionId: params.session_id });
+    return generatingResponse(deps, job.id, est, { note: "The response of media_get_job will include the session_id for follow-up edits." });
   });
 }

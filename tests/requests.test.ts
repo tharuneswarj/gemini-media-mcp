@@ -36,6 +36,13 @@ describe("video request", () => {
     expect(body().generation_config).toEqual({ video_config: { task: "text_to_video" } });
     expect(body().response_format).toEqual({ type: "video", delivery: "uri", aspect_ratio: "9:16", resolution: "1080p", duration: "8s" });
   });
+  it("omits generation_config when no task is given, so several images are allowed", async () => {
+    const { deps, body } = fakeDeps(video);
+    const img = { base64Data: "aGk=", mimeType: "image/png" };
+    await generateOmniVideo(deps, { prompt: "p", images: [img, img] });
+    expect(body()).not.toHaveProperty("generation_config");
+    expect(body().input.map((x: { type: string }) => x.type)).toEqual(["image", "image", "text"]);
+  });
   it("omits task when continuing a session", async () => {
     const { deps, body } = fakeDeps(video);
     await generateOmniVideo(deps, { prompt: "p", task: "edit", previousInteractionId: "v0" });

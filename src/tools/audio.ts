@@ -1,5 +1,5 @@
 /**
- * gemini-media-mcp — audio tools: music generation (Lyria 3, background job) + speech (TTS, synchronous).
+ * media-mcp — audio tools: music generation (Lyria 3, background job) + speech (TTS, synchronous).
  * See src/core/gemini/music.ts and src/core/gemini/tts.ts for the DOC-CHECK notes behind each surface.
  */
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -14,11 +14,11 @@ import { errorResult, jsonBlock } from "./shared.js";
 import { retrying } from "./video.js";
 
 export function registerAudioTools(server: McpServer, deps: Deps): void {
-  // ── gemini_generate_music ────────────────────────────────────────────────
-  server.registerTool("gemini_generate_music", {
+  // ── media_generate_music ────────────────────────────────────────────────
+  server.registerTool("media_generate_music", {
     title: "Generate Music (Lyria)",
     description: `Generate music from a text prompt. 'lyria-clip' (default): always a 30s clip, $0.04 — reel/short background music. 'lyria-4': full-length songs, $0.10. 'lyria-pro': previous generation full-length songs, $0.08. 44.1kHz stereo output.
-Prompt with genre, mood, tempo, instrumentation — e.g. "warm lo-fi hip hop, 80 BPM, vinyl crackle, mellow Rhodes chords, soft rain ambience". Single-turn only (no iterative refinement). Runs as a background job; poll gemini_get_job.`,
+Prompt with genre, mood, tempo, instrumentation — e.g. "warm lo-fi hip hop, 80 BPM, vinyl crackle, mellow Rhodes chords, soft rain ambience". Single-turn only (no iterative refinement). Runs as a background job; poll media_get_job.`,
     inputSchema: z.object({
       prompt: z.string().min(1).max(2000),
       model: z.string().optional().describe("lyria-clip (default) | lyria-4 | lyria-pro"),
@@ -60,11 +60,11 @@ Prompt with genre, mood, tempo, instrumentation — e.g. "warm lo-fi hip hop, 80
         console.error(`[background] ${job.id} failed: ${classified.message}`);
       }
     })().catch((e) => console.error(`[background] ${job.id} runner crashed: ${e}`));
-    return { content: [jsonBlock({ status: "generating", job_id: job.id, estimated_cost: est, estimated_cost_display: formatCost(est, deps.config), tip: "Poll gemini_get_job." })] };
+    return { content: [jsonBlock({ status: "generating", job_id: job.id, estimated_cost: est, estimated_cost_display: formatCost(est, deps.config), tip: "Poll media_get_job." })] };
   });
 
-  // ── gemini_generate_speech ───────────────────────────────────────────────
-  server.registerTool("gemini_generate_speech", {
+  // ── media_generate_speech ───────────────────────────────────────────────
+  server.registerTool("media_generate_speech", {
     title: "Generate Speech (TTS)",
     description: `Text-to-speech voiceover via ${TTS_MODEL_ID}. Saves a .wav. The text is read verbatim, so put delivery in style (e.g. "warm, conversational"), not in the text. Momentary sounds go inline in angle brackets: <laugh>, <sigh>, <short pause>. Voices: Zephyr, Puck, Charon, Kore (default, firm), Fenrir (excitable), Leda (youthful), Orus, Aoede (breezy), Callirrhoe, Autonoe, Enceladus, Iapetus, Umbriel, Algieba, Despina, Erinome, Algenib, Rasalgethi, Laomedeia, Achernar, Alnilam, Schedar, Gacrux, Pulcherrima, Achird, Zubenelgenubi, Vindemiatrix, Sadachbia, Sadaltager, Sulafat. Cost ≈ $0.02-0.05 per few hundred words (estimate returned). Synchronous — returns the saved file directly.`,
     inputSchema: z.object({
