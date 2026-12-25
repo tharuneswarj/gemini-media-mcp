@@ -41,7 +41,7 @@ describe("result card", () => {
     for (const name of ["media_generate_image", "media_generate_variants", "media_extend_video", "media_generate_speech"]) expect(ui(name)?.resourceUri).toBe("ui://media-mcp/card.html");
     expect(ui("media_get_job")).toBeUndefined();
     const visible = tools.filter((t) => !(t._meta?.ui as { visibility?: string[] } | undefined)?.visibility);
-    expect(visible).toHaveLength(18);
+    expect(visible).toHaveLength(19);
   });
   it("prices each extension and stops at 30 seconds", async () => {
     const a = await finished("video-omni", "gemini-omni-1.2-flash", "a.mp4", { total_seconds: 8, resolution: "720p" });

@@ -64,8 +64,9 @@ export interface MediaListing {
 }
 
 // ── Jobs ─────────────────────────────────────────────────────────────────────
+// "opened" is a local image the user opened in the editor: free, already complete.
 // "video-veo" is only read from v2.0 ledgers; nothing creates it any more.
-export type JobKind = "image-bg" | "video-veo" | "video-omni" | "music" | "speech" | "batch";
+export type JobKind = "image-bg" | "video-veo" | "video-omni" | "music" | "speech" | "batch" | "opened";
 export type JobState = "pending" | "running" | "retrying" | "complete" | "failed";
 
 export interface JobRecord {

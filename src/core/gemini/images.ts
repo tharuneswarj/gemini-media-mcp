@@ -33,7 +33,11 @@ export interface ImageCallOptions {
   aspectRatio?: string;
   resolution?: string; // internal: "512px" | "1K" | "2K" | "4K"
   thinkingLevel?: "minimal" | "high";
+  background?: "transparent"; // RGBA PNG, gemini-nano-banana-3 only
 }
+
+/** `role` marks a hard-mask pair: white mask pixels may change, black ones stay untouched. */
+export type ImageInput = MediaBlob & { role?: "base_image" | "mask" };
 
 /** Internal resolution label → API wire value. Interactions image_size and generateContent's
  *  imageConfig.imageSize both use "512" (no px) — this is the single mapping point for both.
@@ -113,9 +117,11 @@ function extractResult(response: unknown, model: string, prompt: string): GenRes
  */
 export async function generateImageContent(
   deps: Deps,
-  input: { prompt: string; images?: MediaBlob[]; videoFileUri?: string },
+  input: { prompt: string; images?: ImageInput[]; videoFileUri?: string },
   opts: ImageCallOptions
 ): Promise<GenResult> {
+  // Transparency and masks exist only on the Interactions API.
+  if (opts.background || input.images?.some((i) => i.role)) return interactImage(deps, input, opts);
   try {
     const parts: Array<Record<string, unknown>> = [{ text: input.prompt }];
     for (const img of input.images ?? []) {
@@ -135,11 +141,33 @@ export async function generateImageContent(
   }
 }
 
-function imageResponseFormat(opts: Pick<ImageCallOptions, "aspectRatio" | "resolution">): Record<string, unknown> {
+async function interactImage(deps: Deps, input: { prompt: string; images?: ImageInput[]; videoFileUri?: string }, opts: ImageCallOptions): Promise<GenResult> {
+  try {
+    const ix = await createInteraction({ ai: deps.ai, apiKey: deps.config.apiKey }, {
+      model: opts.model,
+      input: [
+        ...(input.images ?? []).map((img) => ({
+          type: "image" as const, mimeType: img.mimeType, data: img.base64Data,
+          ...(img.role ? { annotations: [{ type: "image_metadata", reference_type: img.role }] } : {}),
+        })),
+        ...(input.videoFileUri ? [{ type: "video" as const, mimeType: "video/mp4", uri: input.videoFileUri }] : []),
+        { type: "text" as const, text: input.prompt },
+      ],
+      responseFormat: imageResponseFormat(opts),
+      generationConfig: opts.thinkingLevel ? { thinking_level: opts.thinkingLevel } : undefined,
+    });
+    return interactionToGenResult(ix, opts.model, input.prompt);
+  } catch (err) {
+    return { success: false, model: opts.model, prompt: input.prompt, media: [], error: classifyGeminiError(err) };
+  }
+}
+
+function imageResponseFormat(opts: Pick<ImageCallOptions, "aspectRatio" | "resolution" | "background">): Record<string, unknown> {
   return {
     type: "image",
     ...(opts.aspectRatio ? { aspect_ratio: opts.aspectRatio } : {}),
     ...(opts.resolution ? { image_size: toWireSize(opts.resolution) } : {}),
+    ...(opts.background ? { background: opts.background, mime_type: "image/png" } : {}),
   };
 }
 
@@ -189,9 +217,9 @@ function interactionToGenResult(
  */
 export async function refineImage(
   deps: Deps,
-  args: { sessionId?: string; imagePath?: string; instruction: string; aspectRatio?: string; resolution?: string; model: string }
+  args: { sessionId?: string; imagePath?: string; instruction: string; aspectRatio?: string; resolution?: string; background?: "transparent"; model: string }
 ): Promise<{ result: GenResult; interactionModel: string; startedFresh: boolean }> {
-  const fmt = imageResponseFormat({ aspectRatio: args.aspectRatio, resolution: args.resolution });
+  const fmt = imageResponseFormat({ aspectRatio: args.aspectRatio, resolution: args.resolution, background: args.background });
 
   const freshFrom = async (imagePath: string, model: string, note?: string) => {
     // Keep the note (e.g. "restarted after upstream expiry") visible on error paths too.

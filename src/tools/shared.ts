@@ -148,6 +148,8 @@ export async function runInteractiveImage(
     estimatedCost: number; params: Record<string, unknown>; sourceFiles?: string[];
     /** Extra fields surfaced in BOTH the pending and complete responses (e.g. enhanced_prompt). */
     extra?: Record<string, unknown>;
+    /** How long to wait before answering "pending"; 0 answers at once. */
+    waitMs?: number;
     /** After success: create/update session, return session_id for the response.
      *  sessionAfter and the meta.sessionId plumbing below are wired by refine-like callers in later tasks. */
     sessionAfter?: (result: GenResult, saved: SavedMedia[]) => Promise<string | undefined>;
@@ -166,7 +168,7 @@ export async function runInteractiveImage(
     }
   });
 
-  const outcome = await withTimeout(work);
+  const outcome = await withTimeout(work, opts.waitMs);
 
   if (!outcome.completed) {
     void work
