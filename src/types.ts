@@ -64,6 +64,7 @@ export interface MediaListing {
 }
 
 // ── Jobs ─────────────────────────────────────────────────────────────────────
+// "video-veo" is only read from v2.0 ledgers; nothing creates it any more.
 export type JobKind = "image-bg" | "video-veo" | "video-omni" | "music" | "batch";
 export type JobState = "pending" | "running" | "retrying" | "complete" | "failed";
 
@@ -73,7 +74,7 @@ export interface JobRecord {
   state: JobState;
   model: string;
   prompt: string;
-  remoteRef?: string; // Veo operation name / batch job name / remote file name
+  remoteRef?: string; // batch job name / remote file name
   attempts: number;
   estimatedCost: number;
   created: string; // ISO

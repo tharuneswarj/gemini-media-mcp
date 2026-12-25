@@ -1,7 +1,7 @@
 {
   "name": "gemini-media-mcp",
-  "version": "2.0.0",
-  "description": "Gemini media MCP server — images, video (Omni + Veo), music, TTS, batch — with persistent jobs and cost controls",
+  "version": "2.1.0",
+  "description": "Gemini media MCP server — images, video (Omni), music, TTS, batch — with persistent jobs and cost controls",
   "type": "module",
   "bin": { "gemini-media-mcp": "dist/index.js" },
   "main": "dist/index.js",

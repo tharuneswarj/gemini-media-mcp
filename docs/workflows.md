@@ -34,7 +34,7 @@ Reference-image generation is how you keep a mascot, character, or product on-mo
 
 **Tips:**
 - 3–5 references is the sweet spot — more doesn't reliably improve consistency and costs more to send.
-- Draft cheaply with `nano-banana-2-lite` to block out poses/scenes, then re-run the winning prompt on `nano-banana-pro` for the final (strongest reference consistency of the three models).
+- Draft cheaply with `nano-banana-2-lite` to block out poses/scenes, then re-run the winning prompt on `nano-banana-pro` for the final (strongest reference consistency of these models).
 - If you have a `brands.json` entry for the mascot, pass `brand: "dwight-mascot"` instead of `reference_folder` — see recipe 5.
 - `gemini_list_references` shows every folder under `references/` with its image count if you forget what's set up.
 
@@ -60,9 +60,9 @@ Draw on a copy of an image — arrows, circles, text notes — using any tool (P
 
 ## 3. Reel B-roll pipeline
 
-A full short-form video pipeline: generate a clip, poll for it, optionally extend it, add music and narration, then assemble outside the server (this MCP server doesn't do timeline editing).
+A full short-form video pipeline: generate a clip, poll for it, optionally continue it, add music and narration, then assemble outside the server (this MCP server doesn't do timeline editing).
 
-**1. Generate the base clip** (Omni is the cheap/fast default for reels; use `veo-fast` instead if you plan to extend this clip in step 3):
+**1. Generate the base clip**:
 
 ```json
 {
@@ -85,19 +85,7 @@ Returns `job_id` immediately (video is always async — 11s to a few minutes for
 
 Once `state: "complete"`, the mp4 is in `videos/`; if `ffmpeg` is on PATH you also get a poster-frame image inline.
 
-**3. Optional — extend for a longer sequence:** only videos generated with `veo` or `veo-fast` carry the remote reference `gemini_extend_video` needs (Omni clips can't be extended). If you generated the base clip with `veo-fast`:
-
-```json
-{
-  "tool": "gemini_extend_video",
-  "arguments": {
-    "video_path": "E:/media/gemini/videos/video_2026-07-12_09-15-00.mp4",
-    "prompt": "the camera continues past the cup to reveal a sunlit kitchen window"
-  }
-}
-```
-
-Each call adds ~7s (up to 20 hops). This is a paid Veo call above the default confirm threshold — expect a `confirm_cost: true` prompt.
+**3. Optional — continue for a longer sequence:** export the clip's last frame and pass it as the next clip's `first_frame`.
 
 **4. Background music bed:**
 
@@ -117,7 +105,8 @@ Each call adds ~7s (up to 20 hops). This is a paid Veo call above the default co
 {
   "tool": "gemini_generate_speech",
   "arguments": {
-    "text": "[warm, conversational] Some mornings just need a slow start.",
+    "text": "Some mornings just need a slow start.",
+    "style": "warm, conversational",
     "voice": "Kore"
   }
 }
@@ -159,7 +148,7 @@ For volume (a template applied to many prompts — a mascot pose set, carousel b
     "reference_folder": "references/tiny-leaves",
     "style_prefix": "Soft natural light, earthy greens, minimal composition.",
     "default_aspect_ratio": "4:5",
-    "default_model": "nano-banana-2",
+    "default_model": "nano-banana-3",
     "default_resolution": "2K"
   },
   "dwight-mascot": {
@@ -181,7 +170,7 @@ For volume (a template applied to many prompts — a mascot pose set, carousel b
     "prompt": "microgreens on a ceramic plate",
     "aspect_ratio": "4:5",
     "resolution": "2K",
-    "model": "nano-banana-2"
+    "model": "nano-banana-3"
   }
 }
 ```

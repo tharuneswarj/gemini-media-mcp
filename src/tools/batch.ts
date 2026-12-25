@@ -6,7 +6,7 @@
  * (BATCH_POLL_INTERVAL_MS) and gives up after BATCH_POLL_DEADLINE_MS (26h — the documented
  * target turnaround is ≤24h, so 26h is a safety margin, not a real expectation of lateness).
  * Resumable across restarts via job.remoteRef (the batch job's server-generated `name`),
- * same shape as resumeVideoJobs for Veo. See core/gemini/batch.ts for the verified wire
+ * re-attached on startup via the remote job name. See core/gemini/batch.ts for the verified wire
  * shapes (ai.batches.create/get, JobState enum, inlinedResponses location).
  * No unit tests for the API glue — smoke ("batch" section) verifies submission + a
  * recognizable state without waiting for completion (batches can take hours).
@@ -14,7 +14,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Deps, JobRecord } from "../types.js";
-import { BATCH_POLL_DEADLINE_MS, BATCH_POLL_INTERVAL_MS, resolveModel, type ImageResolution } from "../constants.js";
+import { BATCH_POLL_DEADLINE_MS, BATCH_POLL_INTERVAL_MS, resolveModel, type ImageResolution, unsupportedResolution } from "../constants.js";
 import { checkBudget, estimateCost, fitCountToBudget, formatCost } from "../core/cost.js";
 import { classifyGeminiError, isRetryable } from "../core/errors.js";
 import { extractBatchImages, getBatchStatus, submitImageBatch, type BatchItem, type BatchStatus } from "../core/gemini/batch.js";
@@ -131,7 +131,7 @@ Each prompt can be a plain string or {prompt, aspect_ratio}. max_budget trims th
         z.string(),
         z.object({ prompt: z.string(), aspect_ratio: z.string().optional() }).strict(),
       ])).min(1).max(100),
-      model: z.string().optional().describe("Default nano-banana-2. Lite is cheapest ($0.0168/image batched)."),
+      model: z.string().optional().describe("Default nano-banana-3. Lite is cheapest ($0.0168/image batched)."),
       resolution: z.enum(["512px", "1K", "2K", "4K"]).optional(),
       aspect_ratio: z.string().optional().describe("Default for items that don't set their own."),
       max_budget: z.number().positive().optional().describe("USD cap — prompt list is trimmed from the end to fit."),
@@ -142,6 +142,8 @@ Each prompt can be a plain string or {prompt, aspect_ratio}. max_budget trims th
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   }, async (params) => {
     const model = resolveModel(params.model, "image");
+    const badRes = unsupportedResolution(model, params.resolution);
+    if (badRes) return errorResult(badRes);
     const unit = estimateCost({ kind: "image", model, resolution: params.resolution as ImageResolution | undefined, batch: true });
     let items: BatchItem[] = params.prompts.map((p) =>
       typeof p === "string"

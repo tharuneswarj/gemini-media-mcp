@@ -15,6 +15,9 @@
  * routes through createInteraction() below instead of `ai.models.generateContent`.
  * Output: docs + SDK confirm the default is raw PCM (24kHz, mono, 16-bit) needing a WAV wrapper —
  * wavFromPcm() below, TDD'd in tests/wav.test.ts.
+ * UPDATE (2026-12-25): gemini-3.8-flash-tts reads its input as a verbatim transcript. Sustained
+ * delivery goes in a `speech_metadata` annotation (`style`) on the text part, never in the text.
+ * It returns WAV with a RIFF header by default; finalizeTtsAudio() sniffs the bytes, so both work.
  * Voices (30 total, per docs): Zephyr, Puck, Charon, Kore, Fenrir, Leda, Orus, Aoede, Callirrhoe,
  * Autonoe, Enceladus, Iapetus, Umbriel, Algieba, Despina, Erinome, Algenib, Rasalgethi, Laomedeia,
  * Achernar, Alnilam, Schedar, Gacrux, Pulcherrima, Achird, Zubenelgenubi, Vindemiatrix, Sadachbia,
@@ -67,11 +70,11 @@ export function finalizeTtsAudio(raw: Buffer, mime: string): { bytes: Buffer; mi
   return { bytes: wavFromPcm(raw, rateMatch ? Number(rateMatch[1]) : 24000), mimeType: "audio/wav" };
 }
 
-export async function generateSpeech(deps: Deps, text: string, voice: string): Promise<TtsResult> {
+export async function generateSpeech(deps: Deps, text: string, voice: string, style?: string): Promise<TtsResult> {
   try {
     const ix = await createInteraction({ ai: deps.ai, apiKey: deps.config.apiKey }, {
       model: TTS_MODEL_ID,
-      input: text,
+      input: style ? [{ type: "text", text, annotations: [{ type: "speech_metadata", style }] }] : text,
       responseFormat: { type: "audio" },
       generationConfig: { speech_config: [{ voice }] },
     });

@@ -9,15 +9,14 @@ import { JobRegistry } from "./core/jobs/registry.js";
 import { SessionStore } from "./core/sessions.js";
 import { LocalDiskStorage } from "./core/storage/local-disk.js";
 import { buildServer } from "./server.js";
-import { resumeVideoJobs } from "./tools/video.js";
+import { failOrphanedVideoJobs } from "./tools/video.js";
 import { resumeBatchJobs } from "./tools/batch.js";
 import type { Deps } from "./types.js";
 
 /** Interactive image promises don't survive a restart; mark them failed honestly.
  *  Music jobs are in-process fire-and-forget (src/tools/audio.ts) with no remote reference to
  *  resume against either, so they get the same honest-failure treatment here.
- *  Video jobs are handled separately by resumeVideoJobs (Veo has a remote operation
- *  name to resume against; Omni does not, so orphaned Omni jobs get marked failed there instead).
+ *  Video jobs are handled the same way by failOrphanedVideoJobs.
  *  Batch jobs are handled separately by resumeBatchJobs (the batch job name survives a restart). */
 async function reconcileJobsOnStartup(deps: Deps): Promise<void> {
   for (const job of deps.registry.incomplete()) {
@@ -51,14 +50,14 @@ async function main(): Promise<void> {
   const deps: Deps = { config, storage, registry, sessions, ai, brands };
 
   await reconcileJobsOnStartup(deps); // fails orphaned image-bg and music jobs (no resumable reference)
-  resumeVideoJobs(deps);              // re-attaches Veo pollers via remoteRef; fails orphaned Omni jobs
+  failOrphanedVideoJobs(deps);        // video jobs have no resumable reference
   resumeBatchJobs(deps);              // re-attaches batch pollers via remoteRef (batch job name)
 
   const server = buildServer(deps);
   await server.connect(new StdioServerTransport());
   console.error("gemini-media-mcp v2 running (stdio)");
   console.error(`Media dir: ${config.mediaDir} | brand kits: ${Object.keys(brands).join(", ") || "none"}`);
-  console.error("Tools registered: 18");
+  console.error("Tools registered: 17");
 }
 
 main().catch((err) => {

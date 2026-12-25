@@ -12,7 +12,7 @@
  *     consistent with Google's protobuf Duration JSON convention (`"<seconds>s"`, e.g. `"8s"`).
  *     This is NOT independently confirmed live (the smoke test doesn't exercise a specific
  *     duration) — treat `durationSeconds` as a best-effort hint; if upstream ignores or rejects
- *     it, drop the field and let Omni auto-choose (3-10s).
+ *     it, drop the field and let Omni auto-choose.
  *   - Live 400 confirmed by smoke test: the Interactions API rejects `previous_interaction_id`
  *     together with `generation_config.video_config.task` ("previous_interaction_id is not
  *     allowed when video task is set"). On a session continuation, `generationConfig` is
@@ -31,7 +31,8 @@ export interface OmniParams {
   inputVideoUri?: string;      // Files API uri of the video to edit
   previousInteractionId?: string; // conversational video editing chain
   aspectRatio?: string;        // "16:9" | "9:16"
-  durationSeconds?: number;    // 3-10s hint (best-effort; see file header)
+  durationSeconds?: number;    // 3-15s
+  resolution?: string;         // "360p" | "720p" | "1080p" | "4k" (upstream default 720p)
 }
 
 export interface OmniResult {
@@ -57,6 +58,7 @@ export async function generateOmniVideo(deps: Deps, p: OmniParams): Promise<Omni
       type: "video",
       delivery: "uri",
       ...(p.aspectRatio ? { aspect_ratio: p.aspectRatio } : {}),
+      ...(p.resolution ? { resolution: p.resolution } : {}),
       ...(p.durationSeconds ? { duration: `${p.durationSeconds}s` } : {}),
     },
   });

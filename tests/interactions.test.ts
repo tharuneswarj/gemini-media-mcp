@@ -36,7 +36,7 @@ describe("createInteraction REST fallback", () => {
   });
   it("normalizes uri-delivered video output", async () => {
     stubFetch({ id: "ix_9", output_video: { uri: "https://generativelanguage.googleapis.com/v1beta/files/abc:download", mime_type: "video/mp4" } });
-    const res = await createInteraction({ ai: {} as never, apiKey: "K" }, { model: "gemini-omni-flash-preview", input: "a cat" });
+    const res = await createInteraction({ ai: {} as never, apiKey: "K" }, { model: "gemini-omni-1.2-flash", input: "a cat" });
     expect(res.fileUris).toHaveLength(1);
     expect(res.media).toHaveLength(0);
   });
@@ -63,7 +63,7 @@ describe("createInteraction REST fallback", () => {
     const res = await createInteraction(
       { ai: { interactions: { create: sdkCreate } } as never, apiKey: "K" },
       {
-        model: "gemini-omni-flash-preview",
+        model: "gemini-omni-1.2-flash",
         input: [{ type: "image", mimeType: "image/png", data: "aW1n" }],
         previousInteractionId: "ix_1",
         generationConfig: { video_config: { task: "image_to_video" } },

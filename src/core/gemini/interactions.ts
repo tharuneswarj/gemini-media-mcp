@@ -24,6 +24,7 @@ export interface InteractionInputPart {
   mimeType?: string;
   data?: string; // base64
   uri?: string; // Files API uri
+  annotations?: Array<Record<string, unknown>>; // text only, e.g. { type: "speech_metadata", style: "cheerful" }
 }
 
 export interface InteractionRequest {
@@ -50,7 +51,7 @@ interface InteractionDeps {
 }
 
 function toRestPart(p: InteractionInputPart): Record<string, unknown> {
-  if (p.type === "text") return { type: "text", text: p.text };
+  if (p.type === "text") return { type: "text", text: p.text, ...(p.annotations ? { annotations: p.annotations } : {}) };
   const part: Record<string, unknown> = { type: p.type, mime_type: p.mimeType };
   if (p.data !== undefined) part.data = p.data;
   if (p.uri !== undefined) part.uri = p.uri;

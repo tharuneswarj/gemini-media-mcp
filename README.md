@@ -2,13 +2,13 @@
 
 A full Gemini media studio in your MCP client — images, video, music, and speech — with a persistent job system so nothing is ever lost, and cost guardrails so an agent can't surprise you with the bill.
 
-**The v1→v2 story:** this started as an image-only server whose hook was timeout-safe generation (Gemini image calls routinely take 60–90s; most MCP clients time out at 60s). v2 keeps that guarantee and grows it into a full media server: video (Gemini Omni + Veo 3.1), music (Lyria 3), speech (TTS), batch generation at half price, multi-turn refinement sessions, brand kits, and a job registry that survives a server restart. 18 tools total.
+**The v1→v2 story:** this started as an image-only server whose hook was timeout-safe generation (Gemini image calls routinely take 60–90s; most MCP clients time out at 60s). v2 keeps that guarantee and grows it into a full media server: video (Gemini Omni), music (Lyria), speech (TTS), batch generation at half price, multi-turn refinement sessions, brand kits, and a job registry that survives a server restart. 17 tools total.
 
 ## Features
 
-- **18 tools** across images, video, music, speech, batch, jobs, and info
+- **17 tools** across images, video, music, speech, batch, jobs, and info
 - **Timeout-safe images, always-async video** — image calls race a 50s window and fall back to a background job; video/music/batch are async from the start (jobs can take 11s to 26h) and always resumable
-- **Persistent job registry** (`.state/jobs.json`) — survives a restart: Veo and batch jobs re-attach their pollers using the remote operation/job name; interrupted image jobs are marked failed honestly instead of vanishing
+- **Persistent job registry** (`.state/jobs.json`) — survives a restart: batch jobs re-attach their pollers using the remote job name; interrupted image and video jobs are marked failed honestly instead of vanishing
 - **Auto-retry with backoff** on overload/quota/network errors (default 3 attempts, configurable)
 - **Cost system** — every generating call returns an `estimated_cost`; calls above a threshold (default $1.00) require `confirm_cost: true`; `max_budget` trims variant/batch counts to fit; a spend ledger is queryable via `gemini_status` / `gemini_list_jobs`; optional INR display
 - **Multi-turn refinement sessions** (`gemini_refine_image`) — iterate on an image across turns without re-sending it each time
@@ -25,28 +25,27 @@ A full Gemini media studio in your MCP client — images, video, music, and spee
 
 | Friendly name | Model ID | Best for | 512px | 1K | 2K | 4K |
 |---|---|---|---|---|---|---|
-| `nano-banana-2` (default) | `gemini-3.1-flash-image` | Best balance of quality/speed/cost, 4K capable, video-to-image | $0.045 | $0.067 | $0.101 | $0.151 |
+| `nano-banana-3` (default) | `gemini-nano-banana-3` | Best quality for its price, video-to-image | — | $0.0336 | $0.0504 | $0.113 |
+| `nano-banana-2` | `gemini-3.1-flash-image` | Previous generation (deprecated by Google), only one with 512px | $0.045 | $0.067 | $0.101 | $0.151 |
 | `nano-banana-2-lite` | `gemini-3.1-flash-lite-image` | Drafts, fast iteration (~4s), 1K only | — | $0.0336 | — | — |
 | `nano-banana-pro` | `gemini-3-pro-image` | Hero images, precise text rendering, strongest reference consistency | — | $0.134 | $0.134 | $0.24 |
 
 **Video** (per second of output)
 
-| Friendly name | Model ID | Best for | 720p | 1080p | 4K |
-|---|---|---|---|---|---|
-| `omni` (default) | `gemini-omni-flash-preview` | 3–10s clips, native audio, conversational editing, cheapest+fastest | $0.10 | — | — |
-| `veo-lite` | `veo-3.1-lite-generate-preview` | Cheapest Veo (no 4K, no extension) | $0.05 | $0.08 | — |
-| `veo-fast` | `veo-3.1-fast-generate-preview` | Veo features at a fraction of the price | $0.10 | $0.12 | $0.30 |
-| `veo` | `veo-3.1-generate-preview` | Highest quality, first/last frame, refs, extension | $0.40 | $0.40 | $0.60 |
+| Friendly name | Model ID | Best for | 360p | 720p | 1080p | 4K |
+|---|---|---|---|---|---|---|
+| `omni` | `gemini-omni-1.2-flash` | 3–15s clips, native audio, conversational editing | $0.023 | $0.07 | $0.104 | $0.209 |
 
 **Audio**
 
 | Friendly name | Model ID | What it does | Cost |
 |---|---|---|---|
 | `lyria-clip` (default) | `lyria-3-clip-preview` | ~30s music clip, 44.1kHz stereo | $0.04/clip |
-| `lyria-pro` | `lyria-3-pro-preview` | Full-length song (~2min) | $0.08/song |
-| `tts` | `gemini-3.1-flash-tts-preview` | Voiceover, 30 prebuilt voices, bracketed style cues | ~$0.02–0.05 per few hundred words |
+| `lyria-4` | `lyria-4` | Full-length song, newest model | $0.10/song |
+| `lyria-pro` | `lyria-3-pro-preview` | Full-length song, previous generation | $0.08/song |
+| `tts` | `gemini-3.8-flash-tts` | Voiceover, 30 prebuilt voices, `style` control | ~$0.02–0.05 per few hundred words |
 
-> **Preview-ID drift caveat:** every model ID above is a *preview* ID and Google renames or promotes these over time (the whole reason v2 exists is that v1's preview IDs were shut down). If a call fails with an `invalid_model` error, run `gemini_list_models`, check the current IDs at [ai.google.dev/gemini-api/docs/models](https://ai.google.dev/gemini-api/docs/models), and pass the raw model ID via the `model` argument.
+> **Model ID drift:** Google retires model IDs regularly (v2.1 exists because every video model in v2.0 was shut down on 2026-10-22). If a call fails with an `invalid_model` error, run `gemini_list_models`, check the current IDs at [aistudio.google.com/docs/models](https://aistudio.google.com/docs/models), and pass the raw model ID via the `model` argument.
 
 ## Install
 
@@ -118,16 +117,15 @@ Restart your client after adding the server.
 
 | Tool | What it does | Key args |
 |---|---|---|
-| `gemini_generate_video` | Text→video / image→video; returns a `job_id` immediately | `prompt`, `model` (`omni` default \| `veo` \| `veo-fast` \| `veo-lite`), `first_frame`, `last_frame` (Veo), `reference_paths` (≤3, Veo), `negative_prompt` (Veo), `aspect_ratio` (`16:9`\|`9:16`), `resolution` (`720p`\|`1080p`\|`4k`, Veo), `duration_seconds`, `enhance_prompt`, `brand`, `prefix`, `output_dir`, `confirm_cost` |
-| `gemini_extend_video` | Extend a Veo-generated video by 7s per call (≤20 hops, 720p only) | `video_path` (must be Veo-generated, provenance read from its sidecar), `prompt`, `prefix`, `output_dir`, `confirm_cost` |
+| `gemini_generate_video` | Text→video / image→video; returns a `job_id` immediately | `prompt`, `first_frame` or `reference_paths` (≤3), `aspect_ratio` (`16:9`\|`9:16`), `resolution` (`360p`\|`720p` default\|`1080p`\|`4k`), `duration_seconds` (3–15, default 8), `enhance_prompt`, `brand`, `prefix`, `output_dir`, `confirm_cost` |
 | `gemini_edit_video` | Conversational video editing via Omni | `instruction`, `video_path` (start) or `session_id` (continue), `prefix`, `output_dir`, `confirm_cost` |
 
 ### Audio
 
 | Tool | What it does | Key args |
 |---|---|---|
-| `gemini_generate_music` | Generate music via Lyria 3 (background job) | `prompt`, `model` (`lyria-clip` default \| `lyria-pro`), `prefix`, `output_dir`, `confirm_cost` |
-| `gemini_generate_speech` | Text-to-speech voiceover (synchronous) | `text`, `voice` (default Kore), `prefix`, `output_dir`, `confirm_cost` |
+| `gemini_generate_music` | Generate music via Lyria (background job) | `prompt`, `model` (`lyria-clip` default \| `lyria-4` \| `lyria-pro`), `prefix`, `output_dir`, `confirm_cost` |
+| `gemini_generate_speech` | Text-to-speech voiceover (synchronous) | `text` (read verbatim), `style`, `voice` (default Kore), `prefix`, `output_dir`, `confirm_cost` |
 
 ### Batch
 
@@ -167,7 +165,7 @@ Every generated file gets a sidecar, `<same-basename>.json`, right beside it: `{
 
 ## Cost controls
 
-Every generating response carries `estimated_cost` (and `estimated_cost_display`, with INR if configured). Calls estimated above `COST_CONFIRM_THRESHOLD_USD` (default $1.00 — e.g. Veo at 4K for 8s ≈ $4.80) return an error stating the estimate instead of running, until you pass `confirm_cost: true`. `max_budget` on variants/batch computes count × unit price and trims to fit, telling you what it trimmed.
+Every generating response carries `estimated_cost` (and `estimated_cost_display`, with INR if configured). Calls estimated above `COST_CONFIRM_THRESHOLD_USD` (default $1.00 — e.g. 4K video for 8s ≈ $1.67) return an error stating the estimate instead of running, until you pass `confirm_cost: true`. `max_budget` on variants/batch computes count × unit price and trims to fit, telling you what it trimmed.
 
 **Worked example — 10 drafts under $0.40:**
 
@@ -196,19 +194,16 @@ Normal. Image calls that exceed the 50s interactive window (and all video/music/
 That's the cost guardrail working as intended, not a bug. Either pass `confirm_cost: true` to approve the spend, or lower resolution/duration/count to bring the estimate under the threshold.
 
 **`invalid_model` / model-not-found errors**
-Preview model IDs drift — Google renames or retires them (this is exactly what broke v1). Run `gemini_list_models` for the current registry, cross-check [ai.google.dev/gemini-api/docs/models](https://ai.google.dev/gemini-api/docs/models), and pass the raw model ID via the `model` argument if needed.
+Preview model IDs drift — Google renames or retires them (this is exactly what broke v1). Run `gemini_list_models` for the current registry, cross-check [aistudio.google.com/docs/models](https://aistudio.google.com/docs/models), and pass the raw model ID via the `model` argument if needed.
 
 **"GEMINI_API_KEY environment variable is required"**
 The server exits at startup without a key. Set it in your MCP config's `env` block and restart the client. Note there's no free tier for media models — a paid AI Studio tier is required or every call will fail regardless of the key being valid.
-
-**`gemini_extend_video` says "This video can't be extended"**
-Extension only works on a video this server generated with `veo` or `veo-fast` (not `veo-lite`, not `omni`) — provenance is read from the sidecar next to the file. It also needs to be recent: Google retains the remote copy for about 2 days, so extend within that window or re-generate the base clip.
 
 **Safety-filtered / no media returned**
 The prompt or an input image was filtered. Rephrase — avoid real-person likenesses and anything that reads as unsafe content.
 
 **A note on watermarking**
-All media generated through Gemini/Veo/Lyria carries Google's SynthID watermark. This is applied upstream and isn't something this server can disable.
+All media generated through Gemini and Lyria carries Google's SynthID watermark. This is applied upstream and isn't something this server can disable.
 
 ## License
 

@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Deps, MediaBlob } from "../types.js";
-import { ASPECT_RATIOS, MAX_REFERENCE_IMAGES, resolveModel } from "../constants.js";
+import { ASPECT_RATIOS, MAX_REFERENCE_IMAGES, resolveModel, unsupportedResolution } from "../constants.js";
 import { applyBrand } from "../config.js";
 import { checkBudget, estimateCost, fitCountToBudget, formatCost } from "../core/cost.js";
 import { generateImageContent, refineImage } from "../core/gemini/images.js";
@@ -13,9 +13,9 @@ import type { ImageResolution } from "../constants.js";
 const RESOLUTIONS = ["512px", "1K", "2K", "4K"] as const;
 
 const common = {
-  model: z.string().optional().describe("Model: 'nano-banana-2' (default), 'nano-banana-2-lite' (drafts, ~4s, cheapest), 'nano-banana-pro' (hero images, text rendering), or a raw model ID."),
+  model: z.string().optional().describe("Model: 'nano-banana-3' (default), 'nano-banana-2-lite' (drafts, ~4s, cheapest), 'nano-banana-pro' (hero images, text rendering), 'nano-banana-2' (previous generation), or a raw model ID."),
   aspect_ratio: z.enum(ASPECT_RATIOS).optional().describe(`Aspect ratio: ${ASPECT_RATIOS.join(", ")}. E.g. '4:5' Instagram portrait, '9:16' story/reel.`),
-  resolution: z.enum(RESOLUTIONS).optional().describe("Output resolution (uppercase K): 512px, 1K (default), 2K, 4K. Higher costs more — don't pay 4K for social-media output."),
+  resolution: z.enum(RESOLUTIONS).optional().describe("Output resolution (uppercase K): 512px (nano-banana-2 only), 1K (default), 2K, 4K. nano-banana-2-lite is 1K only. Higher costs more — don't pay 4K for social-media output."),
   brand: z.string().optional().describe("Brand kit name from brands.json — merges reference folder, style prefix, and defaults. Explicit args win."),
   prefix: z.string().optional().describe("Filename prefix, e.g. 'product-hero-001'."),
   output_dir: z.string().optional().describe("Absolute directory to save into (bypasses the default images/ folder)."),
@@ -30,6 +30,16 @@ function mergeBrand<T extends { prompt: string; aspect_ratio?: string; model?: s
   const kit = deps.brands[brand];
   if (!kit) return `Unknown brand kit '${brand}'. Available: ${Object.keys(deps.brands).join(", ") || "(none — create brands.json in the media dir)"}`;
   return applyBrand(params, kit);
+}
+
+/** An explicit unsupported size is an error; one that only came from a brand kit is dropped. */
+function resolutionError(model: string, merged: { resolution?: string }, explicit: string | undefined): string | undefined {
+  const problem = unsupportedResolution(model, merged.resolution);
+  if (problem && !explicit) {
+    merged.resolution = undefined;
+    return undefined;
+  }
+  return problem;
 }
 
 const VIDEO_MIME: Record<string, string> = { mp4: "video/mp4", webm: "video/webm", mov: "video/quicktime" };
@@ -61,8 +71,8 @@ Prompting: describe the scene narratively (subject, camera, lighting, mood); sta
     inputSchema: z.object({
       prompt: z.string().min(1).max(5000).describe("Descriptive generation prompt."),
       enhance_prompt: z.boolean().optional().describe("Expand a terse prompt via flash-lite before generating (~free)."),
-      video_path: z.string().optional().describe("Local video file — generate an image FROM this video (cover frames, style pulls). Uses nano-banana-2. Large videos may exceed the interactive window during upload — prefer short clips (<20MB)."),
-      thinking_level: z.enum(["minimal", "high"]).optional().describe("nano-banana-2 only. 'minimal' (default) is the cost saver."),
+      video_path: z.string().optional().describe("Local video file — generate an image FROM this video (cover frames, style pulls). Large videos may exceed the interactive window during upload — prefer short clips (<20MB)."),
+      thinking_level: z.enum(["minimal", "high"]).optional().describe("'minimal' is the cost saver; nano-banana-3 defaults to medium."),
       ...common,
     }).strict(),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -70,6 +80,8 @@ Prompting: describe the scene narratively (subject, camera, lighting, mood); sta
     const merged = mergeBrand(deps, params, params.brand);
     if (typeof merged === "string") return errorResult(merged);
     const model = resolveModel(merged.model, "image");
+    const badRes = resolutionError(model, merged, params.resolution);
+    if (badRes) return errorResult(badRes);
     const est = estimateCost({ kind: "image", model, resolution: merged.resolution as ImageResolution | undefined });
     const budget = checkBudget(est, params.confirm_cost ?? false, deps.config);
     if (!budget.ok) return errorResult(budget.message);
@@ -125,6 +137,8 @@ Multiple image_paths let you combine/compose (e.g. put product from image 1 into
     const images = await readImages(deps, paths);
     if (typeof images === "string") return errorResult(images);
     const model = resolveModel(merged.model, "image");
+    const badRes = resolutionError(model, merged, params.resolution);
+    if (badRes) return errorResult(badRes);
     const est = estimateCost({ kind: "image", model, resolution: merged.resolution as ImageResolution | undefined });
     const budget = checkBudget(est, params.confirm_cost ?? false, deps.config);
     if (!budget.ok) return errorResult(budget.message);
@@ -169,6 +183,8 @@ Give 3-5 clean refs from different angles/expressions. Describe the NEW scene re
       return errorResult("Provide reference_folder or reference_paths (or a brand with a reference_folder).");
     }
     const model = resolveModel(merged.model, "image");
+    const badRes = resolutionError(model, merged, params.resolution);
+    if (badRes) return errorResult(badRes);
     const est = estimateCost({ kind: "image", model, resolution: merged.resolution as ImageResolution | undefined });
     const budget = checkBudget(est, params.confirm_cost ?? false, deps.config);
     if (!budget.ok) return errorResult(budget.message);
@@ -198,6 +214,8 @@ max_budget (USD) trims the count to fit — e.g. 4 lite drafts under $0.15. For 
     const merged = mergeBrand(deps, params, params.brand);
     if (typeof merged === "string") return errorResult(merged);
     const model = resolveModel(merged.model, "image");
+    const badRes = resolutionError(model, merged, params.resolution);
+    if (badRes) return errorResult(badRes);
     const unit = estimateCost({ kind: "image", model, resolution: merged.resolution as ImageResolution | undefined });
     let count = params.count ?? 3;
     let trimNote: string | undefined;
@@ -271,6 +289,8 @@ If the upstream session expires, the tool automatically restarts from the last o
     // model param) — price and record against that, not whatever the caller passed this turn.
     const sessionModel = params.session_id ? deps.sessions.get(params.session_id)?.model : undefined;
     const model = sessionModel ?? resolveModel(merged.model, "image");
+    const badRes = resolutionError(model, merged, params.resolution);
+    if (badRes) return errorResult(badRes);
     const est = estimateCost({ kind: "image", model, resolution: merged.resolution as ImageResolution | undefined });
     const budget = checkBudget(est, params.confirm_cost ?? false, deps.config);
     if (!budget.ok) return errorResult(budget.message);

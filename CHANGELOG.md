@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.1.0 — 2026-12-25
+
+### Fixed
+- Video works on a live model again. Google shut down `gemini-omni-flash-preview` and every Veo 3.1 preview on 2026-10-22; video now uses `gemini-omni-1.2-flash` ($0.07/s at 720p, down from $0.10).
+- An image size the chosen model doesn't support is rejected before any paid call. One that only came from a brand kit is dropped instead.
+- A brand kit's image model no longer blocks `gemini_generate_video`.
+
+### Changed
+- Default image model is `nano-banana-3`. `nano-banana-2` stays available; Google has deprecated it.
+- Speech uses `gemini-3.8-flash-tts` (the 3.1 preview shuts down on 2027-01-30) and has a `style` param. Text is read verbatim, so bracketed style cues no longer belong in it.
+- Speech estimates use the rates that start on 2027-01-01. Google charges half that until then.
+- Video length defaults to 8s and is always sent, so the cost estimate matches the request.
+
+### Added
+- `lyria-4` music model. Video resolutions 360p, 1080p and 4K, and clips up to 15s.
+
+### Breaking
+- Veo is gone, with `gemini_extend_video` and the `last_frame` and `negative_prompt` params. 17 tools remain.
+
 ## 2.0.0 — 2026-07-12
 
 Repo renamed: gemini-image-mcp → **gemini-media-mcp**.

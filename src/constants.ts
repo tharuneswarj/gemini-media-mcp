@@ -1,7 +1,7 @@
 /**
  * gemini-media-mcp — model registries, pricing, limits.
  * All model IDs live HERE and nowhere else. Preview IDs drift; update this file only.
- * Verified against ai.google.dev docs on 2026-07-11 (see SPEC §2).
+ * Verified against Google's docs (now at aistudio.google.com/docs) on 2026-12-25.
  */
 import * as os from "node:os";
 import * as path from "node:path";
@@ -9,10 +9,15 @@ import * as path from "node:path";
 export type ModelKind = "image" | "video" | "music" | "tts";
 
 export const IMAGE_MODELS = {
+  "nano-banana-3": {
+    id: "gemini-nano-banana-3",
+    name: "Nano Banana 3",
+    description: "Default. Best quality for its price, 1K to 4K. Supports video-to-image.",
+  },
   "nano-banana-2": {
     id: "gemini-3.1-flash-image",
     name: "Nano Banana 2",
-    description: "Default. Best balance of quality/speed/cost. 4K capable. Supports video-to-image.",
+    description: "Previous generation, deprecated by Google. The only model here with 512px.",
   },
   "nano-banana-2-lite": {
     id: "gemini-3.1-flash-lite-image",
@@ -28,37 +33,19 @@ export const IMAGE_MODELS = {
 
 export const VIDEO_MODELS = {
   omni: {
-    id: "gemini-omni-flash-preview",
-    name: "Gemini Omni Flash",
-    api: "interactions" as const,
-    description: "Default. 3-10s, 720p, native audio, conversational editing. Cheap and fast.",
-  },
-  veo: {
-    id: "veo-3.1-generate-preview",
-    name: "Veo 3.1",
-    api: "veo" as const,
-    description: "Highest quality. 4/6/8s, up to 4K, first/last frame, refs, extension.",
-  },
-  "veo-fast": {
-    id: "veo-3.1-fast-generate-preview",
-    name: "Veo 3.1 Fast",
-    api: "veo" as const,
-    description: "Veo features at a fraction of the price.",
-  },
-  "veo-lite": {
-    id: "veo-3.1-lite-generate-preview",
-    name: "Veo 3.1 Lite",
-    api: "veo" as const,
-    description: "Cheapest Veo. No 4K, no extension.",
+    id: "gemini-omni-1.2-flash",
+    name: "Gemini Omni 1.2 Flash",
+    description: "3-15s, 360p to 4K, native audio, conversational editing.",
   },
 } as const;
 
 export const MUSIC_MODELS = {
-  "lyria-clip": { id: "lyria-3-clip-preview", name: "Lyria 3 Clip", description: "~30s music clips." },
-  "lyria-pro": { id: "lyria-3-pro-preview", name: "Lyria 3 Pro", description: "Full-length songs." },
+  "lyria-clip": { id: "lyria-3-clip-preview", name: "Lyria 3 Clip", description: "Default. ~30s music clips." },
+  "lyria-4": { id: "lyria-4", name: "Lyria 4", description: "Full-length songs, newest model." },
+  "lyria-pro": { id: "lyria-3-pro-preview", name: "Lyria 3 Pro", description: "Full-length songs, previous generation." },
 } as const;
 
-export const TTS_MODEL_ID = "gemini-3.1-flash-tts-preview";
+export const TTS_MODEL_ID = "gemini-3.8-flash-tts";
 export const ENHANCER_MODEL_ID = "gemini-3.1-flash-lite";
 
 const REGISTRIES: Record<ModelKind, Record<string, { id: string }>> = {
@@ -69,11 +56,18 @@ const REGISTRIES: Record<ModelKind, Record<string, { id: string }>> = {
 };
 
 const DEFAULTS: Record<ModelKind, string> = {
-  image: IMAGE_MODELS["nano-banana-2"].id,
+  image: IMAGE_MODELS["nano-banana-3"].id,
   video: VIDEO_MODELS.omni.id,
   music: MUSIC_MODELS["lyria-clip"].id,
   tts: TTS_MODEL_ID,
 };
+
+/** Error text when a known image model has no such resolution; undefined when fine or unknown. */
+export function unsupportedResolution(modelId: string, resolution: string | undefined): string | undefined {
+  const tiers = PRICING.image[modelId];
+  if (!resolution || !tiers || Object.hasOwn(tiers, resolution)) return undefined;
+  return `${modelId} does not support ${resolution}. Supported: ${Object.keys(tiers).join(", ")}.`;
+}
 
 /** Friendly name → model ID; raw IDs pass through; undefined → kind default. */
 export function resolveModel(input: string | undefined, kind: ModelKind): string {
@@ -86,22 +80,21 @@ export function resolveModel(input: string | undefined, kind: ModelKind): string
 
 // ── Pricing (USD, standard tier; batch = 0.5×) — SPEC §2 ────────────────────
 export type ImageResolution = "512px" | "1K" | "2K" | "4K";
-export type VideoResolution = "720p" | "1080p" | "4k";
+export type VideoResolution = "360p" | "720p" | "1080p" | "4k";
 
 export const PRICING = {
   image: {
+    "gemini-nano-banana-3": { "1K": 0.0336, "2K": 0.0504, "4K": 0.113 },
     "gemini-3.1-flash-image": { "512px": 0.045, "1K": 0.067, "2K": 0.101, "4K": 0.151 },
     "gemini-3.1-flash-lite-image": { "1K": 0.0336 },
     "gemini-3-pro-image": { "1K": 0.134, "2K": 0.134, "4K": 0.24 },
   } as Record<string, Partial<Record<ImageResolution, number>>>,
   videoPerSecond: {
-    "gemini-omni-flash-preview": { "720p": 0.1 },
-    "veo-3.1-generate-preview": { "720p": 0.4, "1080p": 0.4, "4k": 0.6 },
-    "veo-3.1-fast-generate-preview": { "720p": 0.1, "1080p": 0.12, "4k": 0.3 },
-    "veo-3.1-lite-generate-preview": { "720p": 0.05, "1080p": 0.08 },
+    "gemini-omni-1.2-flash": { "360p": 0.023, "720p": 0.07, "1080p": 0.104, "4k": 0.209 },
   } as Record<string, Partial<Record<VideoResolution, number>>>,
-  music: { "lyria-3-clip-preview": 0.04, "lyria-3-pro-preview": 0.08 } as Record<string, number>,
-  tts: { textInPerMTok: 1.0, audioOutPerMTok: 20.0 },
+  music: { "lyria-3-clip-preview": 0.04, "lyria-4": 0.1, "lyria-3-pro-preview": 0.08 } as Record<string, number>,
+  // Rates from 2027-01-01. Until then Google charges half, so estimates run high, never low.
+  tts: { textInPerMTok: 1.0, audioOutPerMTok: 18.0 },
   batchMultiplier: 0.5,
 } as const;
 
@@ -110,13 +103,11 @@ export const ASPECT_RATIOS = [
 ] as const;
 
 export const VIDEO_ASPECT_RATIOS = ["16:9", "9:16"] as const;
-export const VEO_DURATIONS = [4, 6, 8] as const;
-export const OMNI_ASSUMED_SECONDS = 10; // Omni duration is model-chosen (3-10s); estimate worst case
-export const MAX_REFERENCE_IMAGES = 14; // images; Veo caps at 3 (enforced in video tool)
-export const VEO_MAX_REFERENCE_IMAGES = 3;
+export const OMNI_DEFAULT_SECONDS = 8; // always sent on generation, so the estimate matches the request
+export const OMNI_ASSUMED_SECONDS = 10; // edits keep the source length; inputs are documented as ≤10s
+export const MAX_REFERENCE_IMAGES = 14; // images
+export const VIDEO_MAX_REFERENCE_IMAGES = 3;
 export const SAFE_TIMEOUT_MS = 50_000;
-export const VEO_POLL_INTERVAL_MS = 10_000;
-export const VEO_POLL_DEADLINE_MS = 15 * 60_000; // stop polling a Veo operation after 15min (~6min is the documented worst case)
 export const BATCH_POLL_INTERVAL_MS = 60_000;
 export const BATCH_POLL_DEADLINE_MS = 26 * 3_600_000; // stop polling a batch after 26h (target turnaround is ≤24h)
 

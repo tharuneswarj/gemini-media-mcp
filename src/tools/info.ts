@@ -32,7 +32,7 @@ export function registerInfoTools(server: McpServer, deps: Deps): void {
     const ttsLo = formatCost(0.02, deps.config), ttsHi = formatCost(0.05, deps.config);
     lines.push(`- **tts** \`${TTS_MODEL_ID}\` — voiceover; ~${ttsLo}-${ttsHi} per few hundred words`);
     lines.push(`\nImage aspect ratios: ${ASPECT_RATIOS.join(", ")}. Video: ${VIDEO_ASPECT_RATIOS.join(", ")}.`);
-    lines.push("\n> Preview model IDs drift. On invalid_model errors check https://ai.google.dev/gemini-api/docs/models and pass the raw ID.");
+    lines.push("\n> Model IDs drift. On invalid_model errors check https://aistudio.google.com/docs/models and pass the raw ID.");
     return { content: [{ type: "text", text: lines.join("\n") }] };
   });
 
@@ -101,7 +101,7 @@ export function registerInfoTools(server: McpServer, deps: Deps): void {
       const fileExists = deps.storage.fileExistsAtRoot("brands.json");
       return { content: [jsonBlock({
         brands: {},
-        setup: `Create ${deps.storage.rootDir}/brands.json — example: {"tiny-leaves": {"reference_folder": "${deps.storage.rootDir}/references/tiny-leaves", "style_prefix": "Soft natural light, earthy greens.", "default_aspect_ratio": "4:5", "default_model": "nano-banana-2", "default_resolution": "2K"}}`,
+        setup: `Create ${deps.storage.rootDir}/brands.json — example: {"tiny-leaves": {"reference_folder": "${deps.storage.rootDir}/references/tiny-leaves", "style_prefix": "Soft natural light, earthy greens.", "default_aspect_ratio": "4:5", "default_model": "nano-banana-3", "default_resolution": "2K"}}`,
         ...(fileExists ? { note: "brands.json exists but parsed to no kits — check for JSON syntax errors." } : {}),
       })] };
     }
