@@ -29,7 +29,7 @@ export function editPrompt(r: EditRequest): string {
   if (r.marked) lines.push("Image 1 is the original. Image 2 is a copy the user drew on in red. Shaded red areas show where to make the change; red lines and sketches show what to add or alter there. Apply the change to image 1, keep everything else the same, and leave no red marks in the result.");
   if (r.instruction) lines.push(r.instruction);
   if (r.mask) lines.push("Change only the masked area and blend it naturally with its surroundings.");
-  if (r.remove_background) lines.push("Keep the main subject exactly as it is, with clean edges, and remove everything behind it.");
+  if (r.remove_background) lines.push("Keep the main subject exactly as it is, at the same size and position in the frame, with clean edges, and remove everything behind it.");
   if (r.aspect_ratio) lines.push(`Reframe the image to ${r.aspect_ratio} by extending the scene naturally into the new space. Keep the existing content undistorted, and add no borders or bars.`);
   return lines.join("\n");
 }
