@@ -7,6 +7,7 @@ Formerly `gemini-media-mcp`. It started as an image-only server whose hook was t
 ## Features
 
 - **18 tools** across images, video, music, speech, batch, jobs, and info
+- **Result card** — in hosts with MCP Apps (such as Claude), results show in the chat as an image or a player, with the cost and priced buttons to extend, make variants or edit
 - **Timeout-safe images, always-async video** — image calls race a 50s window and fall back to a background job; video/music/batch are async from the start (jobs can take 11s to 26h) and always resumable
 - **Persistent job registry** (`.state/jobs.json`) — survives a restart: batch jobs re-attach their pollers using the remote job name; interrupted image and video jobs are marked failed honestly instead of vanishing
 - **Auto-retry with backoff** on overload/quota/network errors (default 3 attempts, configurable). Video, music and speech requests that lose their connection midway are not resent, since Google may already have billed them

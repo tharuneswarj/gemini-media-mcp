@@ -16,6 +16,8 @@ export interface StorageAdapter {
   writeSidecar(mediaFilePath: string, sidecar: Sidecar): Promise<void>;
   readSidecar(mediaFilePath: string): Promise<Sidecar | null>;
   readFileAsBase64(filePath: string): Promise<{ base64Data: string; mimeType: string } | null>;
+  /** Part of a file, with its full size. Null when the file is gone. Length 0 just looks it up. */
+  readRange(filePath: string, offset: number, length: number): Promise<{ bytes: Buffer; size: number; mimeType: string } | null>;
   /** JSON state files under .state/ (jobs.json, sessions.json). */
   readState<T>(name: string): Promise<T | null>;
   writeStateAtomic(name: string, data: unknown): Promise<void>;

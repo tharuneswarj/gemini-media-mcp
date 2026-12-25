@@ -9,6 +9,7 @@ import { enhancePrompt } from "../core/gemini/prompt-enhancer.js";
 import { uploadFileAndWait } from "../core/gemini/files.js";
 import { completeResponse, errorResult, genErrorResult, jsonBlock, runInteractiveImage, saveResult, withRetries } from "./shared.js";
 import type { ImageResolution } from "../constants.js";
+import { CARD_META } from "./card.js";
 
 const RESOLUTIONS = ["512px", "1K", "2K", "4K"] as const;
 
@@ -62,6 +63,7 @@ async function readImages(deps: Deps, paths: string[]): Promise<MediaBlob[] | st
 export function registerImageTools(server: McpServer, deps: Deps): void {
   // ── media_generate_image ──────────────────────────────────────────────────
   server.registerTool("media_generate_image", {
+    _meta: CARD_META,
     title: "Generate Image with Gemini",
     description: `Generate an image from a text prompt (Nano Banana family). Also does video-to-image: pass video_path to pull a styled still/cover from a video.
 
@@ -117,6 +119,7 @@ Prompting: describe the scene narratively (subject, camera, lighting, mood); sta
 
   // ── media_edit_image ──────────────────────────────────────────────────────
   server.registerTool("media_edit_image", {
+    _meta: CARD_META,
     title: "Edit Image with Gemini",
     description: `Edit existing image(s) with a text instruction: background swaps, lighting, object add/remove, style transfer, combining multiple inputs.
 
@@ -154,6 +157,7 @@ Multiple image_paths let you combine/compose (e.g. put product from image 1 into
 
   // ── media_generate_with_references ───────────────────────────────────────
   server.registerTool("media_generate_with_references", {
+    _meta: CARD_META,
     title: "Generate Image with Reference Images",
     description: `Generate keeping a character/mascot/product consistent with reference images (up to 14; nano-banana-pro strongest: 6 object + 5 character refs).
 
@@ -200,6 +204,7 @@ Give 3-5 clean refs from different angles/expressions. Describe the NEW scene re
 
   // ── media_generate_variants ──────────────────────────────────────────────
   server.registerTool("media_generate_variants", {
+    _meta: CARD_META,
     title: "Generate Multiple Image Variants",
     description: `Fire 2-4 parallel generations of the same prompt (background jobs) and pick the best. All save to disk as they finish; returns job ids immediately.
 max_budget (USD) trims the count to fit — e.g. 4 lite drafts under $0.15. For bigger runs (5+ images) use media_batch_generate instead (no count cap, 50% cheaper).`,
@@ -269,6 +274,7 @@ max_budget (USD) trims the count to fit — e.g. 4 lite drafts under $0.15. For 
 
   // ── media_refine_image ───────────────────────────────────────────────────
   server.registerTool("media_refine_image", {
+    _meta: CARD_META,
     title: "Refine Image (multi-turn session)",
     description: `Iteratively refine an image across turns WITHOUT re-sending it each time (Interactions API sessions).
 Start: pass image_path (any local image) + instruction → returns session_id.
