@@ -1,4 +1,4 @@
-/** HMAC signatures for file links and the library's sign-in cookie. */
+/** HMAC signatures for file links. */
 const encoder = new TextEncoder();
 
 async function hmacKey(secret: string): Promise<CryptoKey> {

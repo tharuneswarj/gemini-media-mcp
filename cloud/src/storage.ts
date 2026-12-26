@@ -22,7 +22,16 @@ export function cleanPath(path: string): string {
   return path.split(/[\\/]+/).map((p) => p.replace(/[^\p{L}\p{N}._ -]+/gu, "-").replace(/^[.\s]+/, "").trim()).filter(Boolean).join("/");
 }
 
-interface Row { path: string; kind: MediaKind; mime: string; size: number; created: string; sidecar: string | null }
+interface Row { path: string; kind: MediaKind; mime: string; size: number; created: string; sidecar: string | null; folder: string }
+
+/** One file on the library page. */
+export interface LibraryFile { path: string; kind: MediaKind; size: number; created: Date; prompt?: string; model?: string; url: string; thumbnail: string }
+
+const thumbnailKey = (path: string) => `.thumbnails/${path}.webp`;
+const THUMBNAIL_WIDTH = 520;
+
+/** Folders are one level deep. */
+export const folderName = (value: string) => cleanPath(value).replaceAll("/", "-").slice(0, 60).trim();
 
 export class CloudStorage implements StorageAdapter {
   readonly rootDir = "";
@@ -37,9 +46,9 @@ export class CloudStorage implements StorageAdapter {
     return this.env.DB.prepare("SELECT * FROM media WHERE path = ?").bind(key.replace(/^\/+/, "")).first<Row>();
   }
 
-  private async record(path: string, mime: string, kind: MediaKind, size: number): Promise<void> {
-    await this.env.DB.prepare("INSERT OR REPLACE INTO media (path, kind, mime, size, created) VALUES (?, ?, ?, ?, ?)")
-      .bind(path, kind, mime, size, new Date().toISOString()).run();
+  private async record(path: string, mime: string, kind: MediaKind, size: number, folder: string): Promise<void> {
+    await this.env.DB.prepare("INSERT OR REPLACE INTO media (path, kind, mime, size, created, folder) VALUES (?, ?, ?, ?, ?, ?)")
+      .bind(path, kind, mime, size, new Date().toISOString(), folder).run();
   }
 
   async saveMedia(input: SaveMediaInput): Promise<SavedMedia> {
@@ -54,11 +63,11 @@ export class CloudStorage implements StorageAdapter {
       ? (input.bytes.body && input.bytes.headers.get("content-length") && !input.bytes.headers.get("content-encoding") ? input.bytes.body : await input.bytes.arrayBuffer())
       : input.bytes;
     const stored = await this.env.MEDIA.put(filePath, body as ReadableStream | ArrayBuffer, { httpMetadata: { contentType: input.mimeType } });
-    await this.record(filePath, input.mimeType, input.kind, stored.size);
+    await this.record(filePath, input.mimeType, input.kind, stored.size, folderName(input.outputDir ?? ""));
     return { filePath, filename, mimeType: input.mimeType, url: await this.link(filePath) };
   }
 
-  /** Store a file the user sent from the library page. Returns its path, or null for an unsupported type. */
+  /** Store a file sent from the library page. Returns its path, or null for an unsupported type. */
   async upload(folder: string, name: string, body: ReadableStream): Promise<string | null> {
     if (name === BRANDS_FILE) {
       const text = await new Response(body).text();
@@ -69,16 +78,41 @@ export class CloudStorage implements StorageAdapter {
     const type = typeOf(name);
     const file = cleanPath(name).replaceAll("/", "-");
     if (!type || !file) return null;
-    const path = `${folder ? `references/${folder}` : "uploads"}/${file}`;
+    const dir = `uploads/${folder ? `${folder}/` : ""}`;
+    // A second photo.png must not replace the first.
+    const path = (await this.find(dir + file)) ? `${dir}${file.replace(/(\.[^.]+)$/, `-${crypto.randomUUID().slice(0, 6)}$1`)}` : dir + file;
     const stored = await this.env.MEDIA.put(path, body, { httpMetadata: { contentType: type.mime } });
-    await this.record(path, type.mime, type.kind, stored.size);
+    await this.record(path, type.mime, type.kind, stored.size, folder);
     return path;
   }
 
-  async remove(path: string): Promise<void> {
-    if (!(await this.find(path))) return;
-    await this.env.MEDIA.delete(path);
-    await this.env.DB.prepare("DELETE FROM media WHERE path = ?").bind(path).run();
+  async remove(paths: string[]): Promise<void> {
+    const known = (await Promise.all(paths.map((p) => this.find(p)))).filter((row) => row !== null).map((row) => row.path);
+    if (!known.length) return;
+    await this.env.MEDIA.delete([...known, ...known.map(thumbnailKey)]);
+    await this.env.DB.batch(known.map((path) => this.env.DB.prepare("DELETE FROM media WHERE path = ?").bind(path)));
+  }
+
+  /** Put files in a folder, or in none. */
+  async move(paths: string[], folder: string): Promise<void> {
+    if (paths.length) await this.env.DB.batch(paths.map((path) => this.env.DB.prepare("UPDATE media SET folder = ? WHERE path = ?").bind(folder, path)));
+  }
+
+  /** What the library page shows: one folder's files ("" for those in none), newest first. */
+  async library(opts: { folder: string; kind?: MediaKind; limit: number }): Promise<LibraryFile[]> {
+    const { results } = await this.env.DB.prepare("SELECT * FROM media WHERE folder = ?1 AND (?2 IS NULL OR kind = ?2) ORDER BY created DESC LIMIT ?3")
+      .bind(opts.folder, opts.kind ?? null, opts.limit).all<Row>();
+    return Promise.all(results.map(async (r) => {
+      const sidecar = r.sidecar ? (JSON.parse(r.sidecar) as Sidecar) : undefined;
+      const url = await this.link(r.path);
+      return { path: r.path, kind: r.kind, size: r.size, created: new Date(r.created), prompt: sidecar?.prompt, model: sidecar?.model, url, thumbnail: url.replace("/f/", "/t/") };
+    }));
+  }
+
+  async folders(kind?: MediaKind): Promise<{ name: string; count: number }[]> {
+    const { results } = await this.env.DB.prepare("SELECT folder AS name, COUNT(*) AS count FROM media WHERE folder <> '' AND (?1 IS NULL OR kind = ?1) GROUP BY folder ORDER BY folder COLLATE NOCASE")
+      .bind(kind ?? null).all<{ name: string; count: number }>();
+    return results;
   }
 
   async writeSidecar(path: string, sidecar: Sidecar): Promise<void> {
@@ -117,13 +151,31 @@ export class CloudStorage implements StorageAdapter {
     return `${this.origin}/f/${path.split("/").map(encodeURIComponent).join("/")}?e=${expires}&s=${signature}`;
   }
 
-  /** Answer a file link. Supports ranges, which video players need. */
+  /** A small version of an image for the library's grid, made on first view and kept. The original if that fails. */
+  private async thumbnail(path: string): Promise<R2ObjectBody | null> {
+    const kept = await this.env.MEDIA.get(thumbnailKey(path));
+    if (kept) return kept;
+    try {
+      const original = await this.env.MEDIA.get(path);
+      if (!original) return null;
+      const small = await this.env.IMAGES.input(original.body).transform({ width: THUMBNAIL_WIDTH, fit: "scale-down" }).output({ format: "image/webp", quality: 80 });
+      await this.env.MEDIA.put(thumbnailKey(path), await small.response().arrayBuffer(), { httpMetadata: { contentType: "image/webp" } });
+      return this.env.MEDIA.get(thumbnailKey(path));
+    } catch (err) {
+      console.warn(`No thumbnail for ${path}: ${err instanceof Error ? err.message : err}`);
+      return null;
+    }
+  }
+
+  /** Answer a file link (/f/) or its thumbnail (/t/). Supports ranges, which video players need. */
   async serve(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const path = decodeURIComponent(url.pathname.slice(3)), expires = Number(url.searchParams.get("e"));
     if (!(expires > Date.now() / 1000) || !(await verify(this.env.SIGNING_KEY, "file", `${path}\n${expires}`, url.searchParams.get("s") ?? ""))) {
       return new Response("This link has expired. Ask Claude for a new one.", { status: 403 });
     }
+    const small = url.pathname.startsWith("/t/") ? await this.thumbnail(path) : null;
+    if (small) return new Response(small.body, { headers: { "content-type": "image/webp", "cache-control": "private, max-age=86400", "x-content-type-options": "nosniff" } });
     const object = await this.env.MEDIA.get(path, { range: request.headers });
     if (!object) return new Response("This file has been deleted.", { status: 404 });
     const headers = new Headers({
@@ -162,7 +214,7 @@ export class CloudStorage implements StorageAdapter {
     const dir = cleanPath(opts.outputDir ?? "");
     const type = opts.type && opts.type !== "all" ? opts.type : null;
     const { results } = await this.env.DB.prepare(
-      "SELECT * FROM media WHERE (?1 IS NULL OR kind = ?1) AND (?2 = '' OR substr(path, 1, length(?2) + 1) = ?2 || '/') ORDER BY created DESC LIMIT ?3"
+      "SELECT * FROM media WHERE (?1 IS NULL OR kind = ?1) AND (?2 = '' OR folder = ?2 OR substr(path, 1, length(?2) + 1) = ?2 || '/') ORDER BY created DESC LIMIT ?3"
     ).bind(type, dir, opts.limit).all<Row>();
     return results.map((r) => ({
       filename: r.path.split("/").at(-1) ?? r.path, filePath: r.path, kind: r.kind, size: r.size, created: new Date(r.created),
@@ -171,23 +223,16 @@ export class CloudStorage implements StorageAdapter {
   }
 
   async loadReferenceImages(folder: string, max: number): Promise<Array<{ base64Data: string; mimeType: string; filename: string }>> {
-    // Accept the folder's name as well as its path.
-    const dir = cleanPath(folder), path = dir.startsWith("references/") ? dir : `references/${dir}`;
     const out: Array<{ base64Data: string; mimeType: string; filename: string }> = [];
-    for (const f of (await this.listMedia({ outputDir: path, type: "image", limit: Math.max(0, Math.floor(max)) }))) {
+    for (const f of (await this.listMedia({ outputDir: folder, type: "image", limit: Math.max(0, Math.floor(max)) }))) {
       const read = await this.readFileAsBase64(f.filePath);
       if (read) out.push({ ...read, filename: f.filename });
     }
     return out;
   }
 
+  /** Any folder with images in it can keep a character or product consistent. */
   async listReferenceFolders(): Promise<Array<{ name: string; path: string; imageCount: number }>> {
-    const { results } = await this.env.DB.prepare("SELECT path FROM media WHERE kind = 'image' AND substr(path, 1, 11) = 'references/'").all<{ path: string }>();
-    const counts = new Map<string, number>();
-    for (const { path } of results) {
-      const dir = path.slice(0, path.lastIndexOf("/"));
-      counts.set(dir, (counts.get(dir) ?? 0) + 1);
-    }
-    return [...counts].map(([path, imageCount]) => ({ name: path.slice("references/".length), path, imageCount }));
+    return (await this.folders("image")).map(({ name, count }) => ({ name, path: name, imageCount: count }));
   }
 }

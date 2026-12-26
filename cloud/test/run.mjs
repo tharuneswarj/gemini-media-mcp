@@ -38,11 +38,12 @@ async function check(name, fn) {
 /** A browser as far as sign-in is concerned: keeps cookies, doesn't follow redirects. */
 function browser() {
   const jar = new Map();
-  return async (url, init = {}) => {
+  const go = async (url, init = {}) => {
     const res = await fetch(new URL(url, BASE), { redirect: "manual", ...init, headers: { ...init.headers, cookie: [...jar].map(([k, v]) => `${k}=${v}`).join("; ") } });
     for (const c of res.headers.getSetCookie()) { const [, k, v] = /^([^=]+)=([^;]*)/.exec(c); if (v) jar.set(k, v); else jar.delete(k); }
     return res;
   };
+  return Object.assign(go, { jar });
 }
 const post = (url, body) => fetch(BASE + url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 const register = (redirect) => post("/register", { client_name: "Claude", redirect_uris: [redirect], token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"] }).then((r) => r.json());
@@ -216,7 +217,7 @@ try {
     assert.match(JSON.stringify(await finished(batch.data.job_id)), /batch-02/);
   });
 
-  await check("the library uploads, lists and deletes, for its owner only", async () => {
+  await check("the library uploads, lists, deletes and logs out, for its owner only", async () => {
     const go = browser();
     assert.match(await (await go("/")).text(), /Sign in with Google/);
     assert.equal((await go("/api/files?name=a.png", { method: "PUT", headers: { origin: BASE }, body: PNG })).status, 401);
@@ -227,11 +228,11 @@ try {
     assert.equal((await put("name=a.png", PNG, "https://evil.example")).status, 403);
     assert.equal((await put("name=a.svg")).status, 415);
     assert.equal(await (await put("name=..%2F..%2Fmy photo.png")).text(), "uploads/my photo.png");
-    assert.equal(await (await put("name=pose.png&folder=mascot")).text(), "references/mascot/pose.png");
+    assert.equal(await (await put("name=pose.png&folder=mascot")).text(), "uploads/mascot/pose.png");
     assert.equal(await (await put("name=clip.mp4", VIDEO)).text(), "uploads/clip.mp4");
     const page = await (await go("/")).text();
     assert.match(page, /uploads\/my photo\.png/);
-    const clip = /href="([^"]*clip\.mp4[^"]*)"/.exec(page)[1].replaceAll("&#38;", "&");
+    const clip = /data-url="([^"]*clip\.mp4[^"]*)"/.exec(page)[1].replaceAll("&#38;", "&");
     const part = await fetch(clip, { headers: { range: "bytes=100-199" } });
     assert.equal(part.status, 206);
     assert.equal(part.headers.get("content-range"), `bytes 100-199/${VIDEO.length}`);
@@ -243,8 +244,33 @@ try {
     assert.equal(fakes.state.uploads, 1);
     const bad = await put("name=brands.json", "{oops");
     assert.equal(bad.status, 400);
-    assert.equal((await go("/api/files?path=uploads%2Fmy%20photo.png", { method: "DELETE", headers: { origin: BASE } })).status, 204);
-    assert.doesNotMatch(await (await go("/")).text(), /my photo\.png/);
+    assert.match(await (await put("name=my photo.png")).text(), /^uploads\/my photo-\w{6}\.png$/, "a second file with the same name keeps both");
+    const act = (method, body, origin = BASE) => go("/api/files", { method, headers: { origin, "content-type": "application/json" }, body: JSON.stringify(body) });
+    assert.equal((await act("PATCH", { paths: ["uploads/clip.mp4"], folder: "x" }, "https://evil.example")).status, 403);
+    assert.equal((await act("PATCH", { paths: [] })).status, 400);
+    assert.equal((await act("PATCH", { paths: ["uploads/clip.mp4", first.files[0].filePath], folder: "Tests/one" })).status, 204);
+    assert.match(await (await go("/")).text(), /Tests-one/);
+    const inside = await (await go("/?folder=Tests-one")).text();
+    assert.match(inside, /uploads\/clip\.mp4/);
+    assert.doesNotMatch(await (await go("/?folder=Tests-one&kind=image")).text(), /clip\.mp4/);
+    assert.match((await call("media_list_media", { output_dir: "Tests-one" })).text, /clip\.mp4/, "Claude can list a library folder");
+    const saved = await call("media_generate_image", { prompt: "for a folder", output_dir: "Lamps" });
+    assert.match(await (await go("/?folder=Lamps")).text(), new RegExp(saved.data.files[0].filename), "Claude can save into one");
+    assert.equal((await fetch(first.files[0].url)).status, 200, "moving a file keeps its links");
+    const small = await fetch(first.files[0].url.replace("/f/", "/t/"));
+    assert.equal(small.headers.get("content-type"), "image/webp");
+    assert.equal((await fetch(first.files[0].url.replace("/f/", "/t/").replace(/s=.{4}/, "s=AAAA"))).status, 403);
+    assert.equal((await act("DELETE", { paths: ["uploads/my photo.png"] })).status, 204);
+    assert.doesNotMatch(await (await go("/")).text(), /uploads\/my photo\.png/);
+
+    const kept = browser(); // the same sign-in, as if the cookie had been copied elsewhere
+    kept.jar.set("__Host-media-session", go.jar.get("__Host-media-session"));
+    assert.match(await (await kept("/")).text(), /Log out/);
+    assert.equal((await go("/logout", { method: "POST", headers: { origin: "https://evil.example" } })).status, 403);
+    assert.match(await (await go("/")).text(), /Log out/, "another site can't log the owner out");
+    const out = await go("/logout", { method: "POST", headers: { origin: BASE } });
+    assert.equal(out.headers.get("location"), "/");
+    for (const visit of [go, kept]) assert.match(await (await visit("/")).text(), /Sign in with Google/, "logging out ends the sign-in everywhere it was copied");
   });
   await check("job files can't be read as media", async () => {
     assert.ok((await call("media_edit_image", { prompt: "x", image_path: "brands.json" })).isError);

@@ -6,6 +6,7 @@ export interface Env {
   OAUTH_PROVIDER: OAuthHelpers;
   DB: D1Database;
   MEDIA: R2Bucket;
+  IMAGES: ImagesBinding;
   JOBS: Workflow<JobParams>;
   // Secrets
   GEMINI_API_KEY: string;
