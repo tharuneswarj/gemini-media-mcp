@@ -9,17 +9,18 @@ export interface Env {
   JOBS: Workflow<JobParams>;
   // Secrets
   GEMINI_API_KEY: string;
-  GITHUB_CLIENT_ID: string;
-  GITHUB_CLIENT_SECRET: string;
+  GOOGLE_CLIENT_ID: string;
+  GOOGLE_CLIENT_SECRET: string;
+  /** The one Google account that may sign in. Without it, nobody can. */
+  ALLOWED_GOOGLE_EMAIL: string;
   SIGNING_KEY: string;
   // Settings
-  ALLOWED_GITHUB_ID: string;
   DAILY_CAP_USD: string;
   COST_CONFIRM_THRESHOLD_USD?: string;
   COST_DISPLAY_INR_RATE?: string;
   BATCH_MAX_IMAGES?: string;
   // Local tests only
   GEMINI_BASE_URL?: string;
-  GITHUB_URL?: string;
-  GITHUB_API_URL?: string;
+  GOOGLE_AUTH_URL?: string;
+  GOOGLE_TOKEN_URL?: string;
 }

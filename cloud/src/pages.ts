@@ -46,13 +46,13 @@ export function consentPage(app: ConsentDescription, handle: string, headers: He
 <h1>Let ${escape(app.clientName)} use Media MCP?</h1>
 <p>It will be able to generate media on your Gemini key, up to your daily cap, and see your files.</p>
 <p>${who} Access goes to <strong>${escape(app.redirectHost)}</strong>.${app.redirectIsLoopback ? " <strong>That is an app on your own computer. Continue only if you just started this from it.</strong>" : ""}</p>
-<p class="quiet">Next, GitHub checks that it's you.</p>
+<p class="quiet">Next, Google checks that it's you.</p>
 <form method="post" class="row"><input type="hidden" name="handle" value="${escape(handle)}">
 <button class="primary" name="decision" value="approve">Allow</button><button name="decision" value="deny">Don't allow</button></form></div>`, { headers });
 }
 
 export const signInPage = (): Response =>
-  page("Media MCP", `<h1>Media MCP</h1><p>Your images, video and audio, made from Claude.</p><a class="button primary" href="/login">Sign in with GitHub</a>`);
+  page("Media MCP", `<h1>Media MCP</h1><p>Your images, video and audio, made from Claude.</p><a class="button primary" href="/login">Sign in with Google</a>`);
 
 const LIBRARY_SCRIPT = `
 const status = document.getElementById("status");
