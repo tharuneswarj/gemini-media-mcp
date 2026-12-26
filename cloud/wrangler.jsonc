@@ -9,8 +9,6 @@
   "observability": { "enabled": true },
   "rules": [{ "type": "Text", "globs": ["**/*.html"], "fallthrough": true }],
   "vars": {
-    // The one GitHub account that may sign in. A number, because names can be changed and reused.
-    "ALLOWED_GITHUB_ID": "182374796",
     "DAILY_CAP_USD": "5",
     "COST_CONFIRM_THRESHOLD_USD": "1",
     // One batch result has to fit in a Worker's 128 MB.

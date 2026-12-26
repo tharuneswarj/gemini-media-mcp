@@ -1,7 +1,7 @@
 /**
  * Media MCP on Cloudflare: the same tools as the local version, for Claude on the web, phone and desktop.
  *   /mcp                              the MCP server, behind OAuth
- *   /authorize, /callback, /token …   connecting Claude: approve, then sign in with GitHub
+ *   /authorize, /callback, /token …   connecting Claude: approve, then sign in with Google
  *   /                                 the library: upload, open and delete files
  *   /f/…                              links to files, signed and valid for a day
  */
@@ -10,7 +10,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { SERVER_INFO } from "../../src/server.js";
 import type { Env } from "./env.js";
-import { githubUrl, ownerFromCode } from "./github.js";
+import { googleUrl, isOwner } from "./google.js";
 import { registerCloudTools } from "./jobs.js";
 import { consentPage, libraryPage, messagePage, signInPage } from "./pages.js";
 import { sign, verify } from "./signing.js";
@@ -38,7 +38,7 @@ function isClaudeCallback(redirectUri: string): boolean {
 
 async function signedIn(request: Request, env: Env): Promise<boolean> {
   const [expires, signature] = readCookie(request, SESSION_COOKIE)?.split(".") ?? [];
-  return !!signature && Number(expires) > Date.now() / 1000 && verify(env.SIGNING_KEY, "session", `${env.ALLOWED_GITHUB_ID}\n${expires}`, signature);
+  return !!signature && Number(expires) > Date.now() / 1000 && verify(env.SIGNING_KEY, "session", `${env.ALLOWED_GOOGLE_EMAIL}\n${expires}`, signature);
 }
 
 async function mcp(request: Request, env: Env): Promise<Response> {
@@ -63,7 +63,7 @@ async function authorize(request: Request, env: Env, origin: string): Promise<Re
     }
     const approved = await oauth.approveConsent(request, handle);
     const { state, headers } = await oauth.beginUpstream(approved.request, { headers: approved.headers });
-    return redirect(githubUrl(env, origin, state), headers);
+    return redirect(googleUrl(env, origin, state), headers);
   }
   const auth = await oauth.parseAuthRequest(request);
   if (!isClaudeCallback(auth.redirectUri)) return messagePage("This app can't connect", "Media MCP only accepts connections from Claude.", 403);
@@ -74,22 +74,21 @@ async function authorize(request: Request, env: Env, origin: string): Promise<Re
 
 async function callback(request: Request, env: Env, origin: string): Promise<Response> {
   const query = new URL(request.url).searchParams, state = query.get("state") ?? "";
-  const refused = () => messagePage("That account can't be used", "Media MCP is private. Sign in with the GitHub account it belongs to.", 403);
+  const refused = () => messagePage("That account can't be used", "Media MCP is private. Sign in with the Google account it belongs to.", 403);
 
   if (state.startsWith("library.")) {
     if (readCookie(request, LOGIN_COOKIE) !== state) return messagePage("Sign-in expired", "Start again from the library page.");
-    if (!(await ownerFromCode(env, origin, query.get("code")))) return refused();
+    if (!(await isOwner(env, origin, query.get("code")))) return refused();
     const expires = Math.floor(Date.now() / 1000) + SESSION_SECONDS;
-    const signature = await sign(env.SIGNING_KEY, "session", `${env.ALLOWED_GITHUB_ID}\n${expires}`);
+    const signature = await sign(env.SIGNING_KEY, "session", `${env.ALLOWED_GOOGLE_EMAIL}\n${expires}`);
     const headers = new Headers([["set-cookie", cookie(SESSION_COOKIE, `${expires}.${signature}`, SESSION_SECONDS)], ["set-cookie", cookie(LOGIN_COOKIE, "", 0)]]);
     return redirect("/", headers);
   }
 
   const { request: original, headers } = await env.OAUTH_PROVIDER.finishUpstream(request);
-  const owner = await ownerFromCode(env, origin, query.get("code"));
-  if (!owner) return refused();
+  if (!(await isOwner(env, origin, query.get("code")))) return refused();
   const { redirectTo } = await env.OAUTH_PROVIDER.completeAuthorization({
-    request: original, userId: env.ALLOWED_GITHUB_ID, metadata: {}, scope: original.scope, props: { login: owner },
+    request: original, userId: "owner", metadata: {}, scope: original.scope, props: {},
   });
   return redirect(redirectTo, headers);
 }
@@ -123,7 +122,7 @@ const site = {
       if (url.pathname.startsWith("/f/")) return await new CloudStorage(env, url.origin).serve(request);
       if (url.pathname === "/login") {
         const state = `library.${crypto.randomUUID()}`;
-        return redirect(githubUrl(env, url.origin, state), new Headers([["set-cookie", cookie(LOGIN_COOKIE, state, 600)]]));
+        return redirect(googleUrl(env, url.origin, state), new Headers([["set-cookie", cookie(LOGIN_COOKIE, state, 600)]]));
       }
       if (url.pathname !== "/") return new Response("Not found", { status: 404 });
       if (!(await signedIn(request, env))) return signInPage();

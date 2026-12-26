@@ -1,4 +1,4 @@
-// Runs the Worker locally with real D1, R2, KV and Workflows, against fake Gemini and GitHub servers.
+// Runs the Worker locally with real D1, R2, KV and Workflows, against fake Gemini and Google servers.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -14,8 +14,8 @@ const dir = mkdtempSync(join(tmpdir(), "media-mcp-cloud-"));
 const store = ["--persist-to", join(dir, "state")];
 const fakes = await startFakes(FAKES);
 writeFileSync(join(dir, "env"), [
-  "GEMINI_API_KEY=test", "GITHUB_CLIENT_ID=id", "GITHUB_CLIENT_SECRET=secret", `SIGNING_KEY=${"k".repeat(40)}`, "DAILY_CAP_USD=2.5", "RETRY_MAX_ATTEMPTS=3",
-  `GEMINI_BASE_URL=http://127.0.0.1:${FAKES}`, `GITHUB_URL=http://127.0.0.1:${FAKES}`, `GITHUB_API_URL=http://127.0.0.1:${FAKES}`,
+  "GEMINI_API_KEY=test", "GOOGLE_CLIENT_ID=id", "GOOGLE_CLIENT_SECRET=secret", "ALLOWED_GOOGLE_EMAIL=Owner@example.com", `SIGNING_KEY=${"k".repeat(40)}`, "DAILY_CAP_USD=2.5", "RETRY_MAX_ATTEMPTS=3",
+  `GEMINI_BASE_URL=http://127.0.0.1:${FAKES}`, `GOOGLE_AUTH_URL=http://127.0.0.1:${FAKES}/google/auth`, `GOOGLE_TOKEN_URL=http://127.0.0.1:${FAKES}/google/token`,
 ].join("\n"));
 const wranglerEnv = { ...process.env, WRANGLER_HIDE_BANNER: "true", WRANGLER_SEND_METRICS: "false", CI: "1" };
 execFileSync("npx", ["wrangler", "d1", "migrations", "apply", "DB", "--local", ...store], { env: wranglerEnv, stdio: "pipe" });
@@ -58,9 +58,9 @@ async function connect(redirect = CLAUDE, decision = "approve") {
   const handle = /name="handle" value="([^"]+)"/.exec(html)?.[1];
   if (!handle) return { page, html };
   const approved = await go("/authorize", { method: "POST", headers: { origin: BASE }, body: new URLSearchParams({ handle, decision }) });
-  const github = new URL(approved.headers.get("location"));
-  if (!github.pathname.startsWith("/login/oauth")) return { denied: github };
-  const back = await go(`/callback?${new URLSearchParams({ code: "c", state: github.searchParams.get("state") })}`);
+  const google = new URL(approved.headers.get("location"));
+  if (!google.pathname.startsWith("/google/auth")) return { denied: google };
+  const back = await go(`/callback?${new URLSearchParams({ code: "c", state: google.searchParams.get("state") })}`);
   if (back.status !== 302) return { page: back, html: await back.text() };
   const done = new URL(back.headers.get("location"));
   assert.equal(done.origin + done.pathname, redirect);
@@ -89,13 +89,18 @@ try {
     token = again.access_token;
   });
   await check("Claude Code on the owner's computer can connect", async () => assert.ok((await connect("http://localhost:4545/callback")).token.access_token));
-  await check("another GitHub account is refused, for Claude and for the library", async () => {
-    fakes.state.githubId = 1;
+  await check("another or unverified Google account is refused, for Claude and for the library", async () => {
+    fakes.state.claims = { email_verified: false };
+    assert.equal((await connect()).page.status, 403);
+    fakes.state.claims = { aud: "another-app" };
+    assert.equal((await connect()).page.status, 403);
+    fakes.state.claims = {};
+    fakes.state.email = "stranger@example.com";
     const { page } = await connect();
     assert.equal(page.status, 403);
     const go = browser(), state = new URL((await go("/login")).headers.get("location")).searchParams.get("state");
     assert.equal((await go(`/callback?code=c&state=${state}`)).status, 403);
-    fakes.state.githubId = 182374796;
+    fakes.state.email = "owner@example.com";
   });
   await check("an app that isn't Claude is refused", async () => {
     for (const uri of ["https://evil.example/cb", "https://claude.ai.evil.example/api/mcp/auth_callback", "https://claude.ai/other"]) {
@@ -213,7 +218,7 @@ try {
 
   await check("the library uploads, lists and deletes, for its owner only", async () => {
     const go = browser();
-    assert.match(await (await go("/")).text(), /Sign in with GitHub/);
+    assert.match(await (await go("/")).text(), /Sign in with Google/);
     assert.equal((await go("/api/files?name=a.png", { method: "PUT", headers: { origin: BASE }, body: PNG })).status, 401);
     const state = new URL((await go("/login")).headers.get("location")).searchParams.get("state");
     assert.equal((await fetch(`${BASE}/callback?code=c&state=${state}`)).status, 400, "another browser can't finish the sign-in");
