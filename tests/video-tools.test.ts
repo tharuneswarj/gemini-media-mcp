@@ -3,6 +3,7 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LocalDiskStorage } from "../src/core/storage/local-disk.js";
+import { LocalRunner } from "../src/core/jobs/local-runner.js";
 import { JobRegistry } from "../src/core/jobs/registry.js";
 import { SessionStore } from "../src/core/sessions.js";
 import { registerVideoTools } from "../src/tools/video.js";
@@ -19,7 +20,7 @@ async function setup() {
   const upload = vi.fn(async () => ({ name: "files/1", uri: "files://1", state: "ACTIVE", mimeType: "video/mp4" }));
   const deps = {
     config: { apiKey: "K", costConfirmThresholdUsd: 100, inrRate: null, retryMaxAttempts: 1, mediaDir: dir },
-    storage, registry: await JobRegistry.load(storage), sessions: await SessionStore.load(storage),
+    storage, runner: new LocalRunner(), cardHtml: () => "", registry: await JobRegistry.load(storage), sessions: await SessionStore.load(storage),
     ai: { interactions: { create }, files: { upload, get: upload } }, brands: {},
   } as unknown as Deps;
   const tools: Record<string, Handler> = {};
@@ -29,11 +30,11 @@ async function setup() {
     const text = (await tools[name](args)).content[0].text;
     const id = /"job_id": "([^"]+)"/.exec(text)?.[1];
     if (!id) return { text, job: undefined };
-    await vi.waitFor(() => {
-      const j = deps.registry.get(id);
+    await vi.waitFor(async () => {
+      const j = await deps.registry.get(id);
       expect(j?.state === "failed" || (j?.state === "complete" && (j.meta?.params as any)?.session) || (j?.meta as any)?.sessionId).toBeTruthy();
     });
-    return { text, job: deps.registry.get(id)! };
+    return { text, job: (await deps.registry.get(id))! };
   };
   const body = (i: number) => create.mock.calls[i][0];
   return { dir, deps, create, upload, run, body };

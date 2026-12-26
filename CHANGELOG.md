@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.3.0 — 2026-12-25
+
+### Added
+- A Cloudflare version in `cloud/`, for Claude on the web and phone. It runs the same tools and editor, behind a GitHub sign-in that accepts one account. Files are kept in R2, with a page to upload, open and delete them. Work runs in Cloudflare Workflows, so videos and batches finish after Claude has answered. A daily spending cap refuses anything above it. See [cloud/README.md](cloud/README.md).
+
+### Changed
+- Every tool runs its jobs through the same code, and storage and job records can be swapped. The local version behaves as before.
+
 ## 3.2.0 — 2026-12-25
 
 ### Added

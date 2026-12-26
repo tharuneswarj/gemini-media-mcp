@@ -1,8 +1,6 @@
 import type { GoogleGenAI } from "@google/genai";
 import type { BrandKit, Config } from "./config.js";
 import type { StorageAdapter } from "./core/storage/types.js";
-import type { JobRegistry } from "./core/jobs/registry.js";
-import type { SessionStore } from "./core/sessions.js";
 
 // ── Errors ───────────────────────────────────────────────────────────────────
 export type ErrorKind =
@@ -96,12 +94,46 @@ export interface SessionRecord {
   updated: string;
 }
 
+// ── Stores and job running (files on a PC, or D1 and Workflows in the cloud) ─
+export type Awaitable<T> = T | Promise<T>;
+
+export interface JobStore {
+  create(input: { kind: JobKind; model: string; prompt: string; estimatedCost: number; meta?: Record<string, unknown> }): Promise<JobRecord>;
+  update(id: string, patch: Partial<JobRecord>): Promise<JobRecord>;
+  get(id: string): Awaitable<JobRecord | undefined>;
+  list(opts?: { state?: JobState; limit?: number }): Awaitable<JobRecord[]>;
+  incomplete(): Awaitable<JobRecord[]>;
+  spendSummary(): Awaitable<{ todayUsd: number; totalUsd: number; failedUsd: number; jobs: number }>;
+}
+
+export interface SessionStoreLike {
+  create(input: Pick<SessionRecord, "model" | "mediaKind" | "lastInteractionId" | "lastOutputPath">): Promise<SessionRecord>;
+  get(id: string): Awaitable<SessionRecord | undefined>;
+  update(id: string, patch: Partial<Pick<SessionRecord, "lastInteractionId" | "lastOutputPath">>): Promise<SessionRecord>;
+}
+
+export interface JobRunner {
+  /** Run a job's work outside the request. `work` handles its own errors and never rejects. */
+  start(jobId: string, work: () => Promise<void>): Awaitable<void>;
+  /** Call `check` every `everyMs` until it returns true. */
+  poll(jobId: string, check: () => Promise<boolean>, everyMs: number): Awaitable<void>;
+  /** Wait until the job is finished, or for `ms` at most. */
+  settle(jobId: string, ms: number): Promise<void>;
+}
+
 // ── Dependency injection ─────────────────────────────────────────────────────
 export interface Deps {
   config: Config;
   storage: StorageAdapter;
-  registry: JobRegistry;
-  sessions: SessionStore;
+  registry: JobStore;
+  sessions: SessionStoreLike;
+  runner: JobRunner;
+  /** The built result card (ui/card.*). */
+  cardHtml: () => Awaitable<string>;
+  /** First frame of a video; absent where ffmpeg can't run. */
+  poster?: { available(): boolean; extract(path: string): MediaBlob | null };
+  /** Prompts already expanded for the job being run, so they aren't expanded (and changed) twice. */
+  enhancedPrompt?: string;
   ai: GoogleGenAI;
   brands: Record<string, BrandKit>; // loaded from brands.json at startup
 }

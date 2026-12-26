@@ -1,5 +1,5 @@
-import type { ClassifiedError, JobKind, JobRecord, JobState } from "../../types.js";
-import type { StorageAdapter } from "../storage/types.js";
+import type { ClassifiedError, JobKind, JobRecord, JobState, JobStore } from "../../types.js";
+import type { StateFiles } from "../storage/types.js";
 
 const INCOMPLETE: ReadonlySet<JobState> = new Set(["pending", "running", "retrying"]);
 
@@ -7,14 +7,14 @@ export function newId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
 }
 
-export class JobRegistry {
+export class JobRegistry implements JobStore {
   private jobs: Map<string, JobRecord>;
 
-  private constructor(private storage: StorageAdapter, jobs: JobRecord[]) {
+  private constructor(private storage: StateFiles, jobs: JobRecord[]) {
     this.jobs = new Map(jobs.map((j) => [j.id, j]));
   }
 
-  static async load(storage: StorageAdapter): Promise<JobRegistry> {
+  static async load(storage: StateFiles): Promise<JobRegistry> {
     const data = await storage.readState<JobRecord[]>("jobs.json");
     return new JobRegistry(storage, data ?? []);
   }
@@ -77,17 +77,18 @@ export class JobRegistry {
     }
     return { todayUsd, totalUsd, failedUsd, jobs: this.jobs.size };
   }
+}
 
-  recentFailureStats(limit = 20): { total: number; failed: number; overloaded: number; lastError?: ClassifiedError } {
-    const recent = this.list({ limit }).filter((j) => j.state === "complete" || j.state === "failed");
-    const failed = recent.filter((j) => j.state === "failed");
-    // "What just went wrong" = most recently UPDATED failure — a retried old job can fail after newer jobs, so created-desc order is wrong here.
-    const lastFailure = [...failed].sort((a, b) => b.updated.localeCompare(a.updated))[0];
-    return {
-      total: recent.length,
-      failed: failed.length,
-      overloaded: failed.filter((j) => j.error?.kind === "overloaded" || j.error?.kind === "quota").length,
-      lastError: lastFailure?.error,
-    };
-  }
+/** Failures among the most recent finished jobs. */
+export function failureStats(recentJobs: JobRecord[]): { total: number; failed: number; overloaded: number; lastError?: ClassifiedError } {
+  const recent = recentJobs.filter((j) => j.state === "complete" || j.state === "failed");
+  const failed = recent.filter((j) => j.state === "failed");
+  // "What just went wrong" = most recently UPDATED failure — a retried old job can fail after newer jobs, so created-desc order is wrong here.
+  const lastFailure = [...failed].sort((a, b) => b.updated.localeCompare(a.updated))[0];
+  return {
+    total: recent.length,
+    failed: failed.length,
+    overloaded: failed.filter((j) => j.error?.kind === "overloaded" || j.error?.kind === "quota").length,
+    lastError: lastFailure?.error,
+  };
 }

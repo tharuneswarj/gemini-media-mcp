@@ -122,7 +122,7 @@ function markInterrupted(err: unknown): unknown {
   let connectionLost = false;
   for (let e = err as { name?: string; message?: string; code?: string; cause?: unknown } | undefined, i = 0; e && i < 6; e = e.cause as typeof e, i++) {
     if (e.code && NEVER_SENT.has(e.code)) return err;
-    if (/^(ConnectionError|RequestTimeoutError|TimeoutError)$/.test(e.name ?? "") || /fetch failed|terminated|ECONNRESET|socket/i.test(`${e.message} ${e.code}`)) connectionLost = true;
+    if (/^(ConnectionError|RequestTimeoutError|TimeoutError)$/.test(e.name ?? "") || /fetch failed|connection lost|terminated|ECONNRESET|socket/i.test(`${e.message} ${e.code}`)) connectionLost = true;
   }
   return connectionLost ? new Error(`${INTERRUPTED}: ${err instanceof Error ? err.message : String(err)}`, { cause: err }) : err;
 }
@@ -164,10 +164,14 @@ export async function createInteraction(deps: InteractionDeps, req: InteractionR
   return normalize(await resp.json());
 }
 
-/** Download a Files-API/interactions output URI (requires the API key header).
+/** Open a Files-API/interactions output URI (requires the API key header).
  *  120s timeout: downloads can be large (video). A failed download is free to retry. */
-export async function downloadFromUri(apiKey: string, uri: string): Promise<Buffer> {
+export async function openDownload(apiKey: string, uri: string): Promise<Response> {
   const resp = await fetch(uri, { headers: { "x-goog-api-key": apiKey }, signal: AbortSignal.timeout(120_000) });
   if (!resp.ok) throw new Error(`Download HTTP ${resp.status}: ${await resp.text()}`);
-  return Buffer.from(await resp.arrayBuffer());
+  return resp;
+}
+
+export async function downloadFromUri(apiKey: string, uri: string): Promise<Buffer> {
+  return Buffer.from(await (await openDownload(apiKey, uri)).arrayBuffer());
 }

@@ -5,6 +5,6 @@
  */
 import { GoogleGenAI } from "@google/genai";
 
-export function makeGeminiClient(apiKey: string): GoogleGenAI {
-  return new GoogleGenAI({ apiKey });
+export function makeGeminiClient(apiKey: string, baseUrl?: string): GoogleGenAI {
+  return new GoogleGenAI({ apiKey, ...(baseUrl ? { httpOptions: { baseUrl } } : {}) });
 }

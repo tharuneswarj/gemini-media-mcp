@@ -1,15 +1,15 @@
-import type { MediaKind, SessionRecord } from "../types.js";
-import type { StorageAdapter } from "./storage/types.js";
+import type { MediaKind, SessionRecord, SessionStoreLike } from "../types.js";
+import type { StateFiles } from "./storage/types.js";
 import { newId } from "./jobs/registry.js";
 
-export class SessionStore {
+export class SessionStore implements SessionStoreLike {
   private sessions: Map<string, SessionRecord>;
 
-  private constructor(private storage: StorageAdapter, sessions: SessionRecord[]) {
+  private constructor(private storage: StateFiles, sessions: SessionRecord[]) {
     this.sessions = new Map(sessions.map((s) => [s.sessionId, s]));
   }
 
-  static async load(storage: StorageAdapter): Promise<SessionStore> {
+  static async load(storage: StateFiles): Promise<SessionStore> {
     const data = await storage.readState<SessionRecord[]>("sessions.json");
     return new SessionStore(storage, data ?? []);
   }

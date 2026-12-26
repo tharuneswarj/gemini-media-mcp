@@ -1,0 +1,49 @@
+# Media MCP on Cloudflare
+
+The same tools as the local version, for Claude on the web, phone and desktop. It has its own files, history and spending record; nothing is shared with the local version.
+
+| Part | Runs on |
+|---|---|
+| MCP server, sign-in, library page | Worker |
+| Files | R2 (10 GB included, kept until you delete them) |
+| Jobs, sessions, file details | D1 |
+| Generation | Workflows |
+
+- **Only you can sign in.** Approving a connection goes through GitHub, and only the account in `ALLOWED_GITHUB_ID` is accepted. Only Claude can connect.
+- **Daily cap.** `DAILY_CAP_USD` (default 5) counts estimated costs per UTC day. A request that would go over it is refused before anything is generated.
+- **Your own images.** The server can't see your computer or files in a chat. Upload them at the server's address, then ask Claude to use them.
+- **File links** work for a day and need no sign-in, so treat them as shareable. Ask Claude for a fresh one any time.
+
+## Set up
+
+Needs Node 22.19 or newer, the Workers Paid plan, and R2 switched on in the Cloudflare dashboard.
+
+```bash
+npm install && npm --prefix cloud install   # in the repository's root
+cd cloud
+npx wrangler login
+npm run deploy                              # prints the server's address
+```
+
+Create a [GitHub OAuth app](https://github.com/settings/applications/new) with that address as its homepage and `<address>/callback` as its callback URL. Then store the secrets:
+
+```bash
+npx wrangler secret put GEMINI_API_KEY         # best a separate key from the local version's
+npx wrangler secret put GITHUB_CLIENT_ID
+npx wrangler secret put GITHUB_CLIENT_SECRET
+npx wrangler secret put SIGNING_KEY            # any 32 or more random characters
+```
+
+In Claude, open Settings, Connectors, Add custom connector, and enter `<address>/mcp`.
+
+The first deploy creates the storage and writes its ids into `wrangler.jsonc`. Commit them; they aren't secret.
+
+## Limits
+
+- A Worker has 128 MB of memory, so a batch takes up to 10 images (`BATCH_MAX_IMAGES`) and very large images may fail.
+- Brand kits work by uploading `brands.json` on the library page.
+- No poster frames for videos, since ffmpeg can't run in a Worker.
+
+## Develop
+
+`npm run typecheck`, and `npm test`, which runs the Worker locally against stand-ins for Gemini and GitHub. It costs nothing and takes about two minutes. Run `npm run build` in the root first.

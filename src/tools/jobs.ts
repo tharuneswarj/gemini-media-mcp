@@ -1,18 +1,18 @@
-import { stat } from "node:fs/promises";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Deps, JobRecord } from "../types.js";
-import { IMAGE_MODELS, INLINE_IMAGE_MAX_BYTES } from "../constants.js";
+import { IMAGE_MODELS } from "../constants.js";
 import { checkBudget, estimateCost, formatCost } from "../core/cost.js";
 import { generateImageContent } from "../core/gemini/images.js";
-import { errorResult, jsonBlock, type ContentBlock } from "./shared.js";
-import { extractPoster, ffmpegAvailable } from "./poster.js";
+import { errorResult, inlineImages, jsonBlock } from "./shared.js";
+import { failureStats } from "../core/jobs/registry.js";
 
-function jobJson(deps: Deps, job: JobRecord): Record<string, unknown> {
+async function jobJson(deps: Deps, job: JobRecord): Promise<Record<string, unknown>> {
   return {
     job_id: job.id, kind: job.kind, state: job.state, model: job.model,
     prompt: job.prompt.length > 120 ? `${job.prompt.slice(0, 120)}…` : job.prompt,
     attempts: job.attempts, outputs: job.outputs,
+    links: deps.storage.link && job.outputs.length ? await Promise.all(job.outputs.slice(0, 4).map((p) => deps.storage.link?.(p))) : undefined,
     estimated_cost: job.estimatedCost,
     estimated_cost_display: formatCost(job.estimatedCost, deps.config),
     created: job.created, updated: job.updated,
@@ -31,32 +31,17 @@ export function registerJobTools(server: McpServer, deps: Deps): void {
     inputSchema: z.object({ job_id: z.string() }).strict(),
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, async (params) => {
-    const job = deps.registry.get(params.job_id);
+    const job = await deps.registry.get(params.job_id);
     if (!job) return errorResult(`Unknown job '${params.job_id}'.`, "See media_list_jobs for recent job ids.");
-    const media: ContentBlock[] = [];
-    let tooLarge = false;
-    if (job.state === "complete") {
-      for (const out of job.outputs.slice(0, 2)) {
-        if (/\.(png|jpe?g|webp|gif)$/i.test(out)) {
-          // Skip the inline block for large images (raw file > 4MB, i.e. ~5.6M base64 chars) —
-          // stat before reading so we don't pay the base64-encode cost just to discard it.
-          let size = 0;
-          try { size = (await stat(out)).size; } catch { /* fall through; readFileAsBase64 handles a missing file below */ }
-          if (size > INLINE_IMAGE_MAX_BYTES) {
-            tooLarge = true;
-            continue;
-          }
-          const img = await deps.storage.readFileAsBase64(out);
-          if (img) media.push({ type: "image", data: img.base64Data, mimeType: img.mimeType });
-        } else if (/\.(mp4|webm)$/i.test(out)) {
-          const poster = extractPoster(out);
-          if (poster) media.push({ type: "image", data: poster.base64Data, mimeType: poster.mimeType });
-        }
-      }
+    const shown = job.state === "complete" ? job.outputs.slice(0, 2) : [];
+    const { images, tooLarge } = await inlineImages(deps, shown);
+    for (const video of shown.filter((p) => /\.(mp4|webm)$/i.test(p))) {
+      const frame = deps.poster?.extract(video);
+      if (frame) images.push({ type: "image", data: frame.base64Data, mimeType: frame.mimeType });
     }
-    const json = jobJson(deps, job);
-    if (tooLarge) json.note = "image too large to inline — open the filePath";
-    return { content: [jsonBlock(json), ...media] };
+    const json = await jobJson(deps, job);
+    if (tooLarge) json.note = "image too large to inline — open the file";
+    return { content: [jsonBlock(json), ...images] };
   });
 
   // ── media_list_jobs ──────────────────────────────────────────────────────
@@ -69,11 +54,11 @@ export function registerJobTools(server: McpServer, deps: Deps): void {
     }).strict(),
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, async (params) => {
-    const jobs = deps.registry.list({ state: params.state, limit: params.limit ?? 20 });
-    const spend = deps.registry.spendSummary();
+    const jobs = await deps.registry.list({ state: params.state, limit: params.limit ?? 20 });
+    const spend = await deps.registry.spendSummary();
     return {
       content: [jsonBlock({
-        jobs: jobs.map((j) => jobJson(deps, j)),
+        jobs: await Promise.all(jobs.map((j) => jobJson(deps, j))),
         // Same ledger as media_status — same spendSummary() fields, same nested shape.
         // Labeled _utc: the registry buckets "today" by UTC day, not the caller's local day (IST is UTC+5:30).
         spend: {
@@ -106,7 +91,7 @@ deep:true additionally runs one real Lite image generation (~$0.03) as a true en
       pingMs = Date.now() - t0;
     } catch { /* unreachable */ }
 
-    const stats = deps.registry.recentFailureStats(20);
+    const stats = failureStats(await deps.registry.list({ limit: 20 }));
     const verdict =
       !reachable ? "API unreachable — network or key problem."
       : stats.overloaded >= 2 ? `Likely overloaded: ${stats.overloaded} of the last ${stats.total} finished jobs failed with overload/quota errors. Background jobs auto-retry.`
@@ -119,6 +104,7 @@ deep:true additionally runs one real Lite image generation (~$0.03) as a true en
       const est = estimateCost({ kind: "image", model, resolution: "1K" });
       const budget = checkBudget(est, params.confirm_cost ?? false, deps.config);
       if (!budget.ok) return errorResult(budget.message);
+      const job = await deps.registry.create({ kind: "image-bg", model, prompt: "[health probe]", estimatedCost: est });
       const t0 = Date.now();
       const r = await generateImageContent(deps, { prompt: "A green circle on white." }, { model, resolution: "1K" });
       deepProbe = {
@@ -127,12 +113,11 @@ deep:true additionally runs one real Lite image generation (~$0.03) as a true en
         cost: formatCost(est, deps.config),
         ...(r.success ? {} : { error: r.error }),
       };
-      const job = await deps.registry.create({ kind: "image-bg", model, prompt: "[health probe]", estimatedCost: est });
       await deps.registry.update(job.id, { state: r.success ? "complete" : "failed", error: r.error });
     }
 
-    const pending = deps.registry.incomplete();
-    const spend = deps.registry.spendSummary();
+    const pending = await deps.registry.incomplete();
+    const spend = await deps.registry.spendSummary();
     return {
       content: [jsonBlock({
         verdict,
@@ -146,7 +131,8 @@ deep:true additionally runs one real Lite image generation (~$0.03) as a true en
           failed_not_billed: formatCost(spend.failedUsd, deps.config), jobs_recorded: spend.jobs,
           ...(spend.failedUsd > 0 ? { spend_note: "Failed/rejected jobs are excluded from spend (Google does not bill 400s)." } : {}),
         },
-        ffmpeg_poster_frames: ffmpegAvailable(),
+        storage: await deps.storage.usage?.(),
+        ffmpeg_poster_frames: deps.poster?.available() ?? false,
         deep_probe: deepProbe,
       })],
     };

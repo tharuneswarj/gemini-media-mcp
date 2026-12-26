@@ -24,6 +24,7 @@ export async function enhancePrompt(
   prompt: string,
   kind: keyof typeof SYSTEMS
 ): Promise<{ prompt: string; enhanced: boolean }> {
+  if (deps.enhancedPrompt) return { prompt: deps.enhancedPrompt, enhanced: true };
   try {
     const response = await deps.ai.models.generateContent({
       model: ENHANCER_MODEL_ID,

@@ -3,16 +3,18 @@
  * Used to hand large/local inputs (reference images, source video/audio) to the
  * Interactions API and to generateContent-style calls by URI instead of inline base64.
  */
-import type { GoogleGenAI } from "@google/genai";
+import type { Deps } from "../../types.js";
 
-/** Upload a local file to the Files API and wait until it is ACTIVE (usable in requests). */
+/** Upload a stored file to the Files API and wait until it is ACTIVE (usable in requests). */
 export async function uploadFileAndWait(
-  ai: GoogleGenAI,
+  { ai, storage }: Pick<Deps, "ai" | "storage">,
   filePath: string,
   mimeType: string,
   timeoutMs = 120_000
 ): Promise<{ uri: string; name: string; mimeType: string }> {
-  const uploaded = await ai.files.upload({ file: filePath, config: { mimeType } });
+  const source = await storage.uploadSource(filePath);
+  if (!source) throw new Error(`Could not read file: '${filePath}'.`);
+  const uploaded = await ai.files.upload({ file: source, config: { mimeType } });
   const name = uploaded.name ?? "";
   const deadline = Date.now() + timeoutMs;
   let file = uploaded;

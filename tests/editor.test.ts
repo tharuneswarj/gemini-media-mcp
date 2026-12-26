@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { buildServer } from "../src/server.js";
+import { LocalRunner } from "../src/core/jobs/local-runner.js";
 import { JobRegistry } from "../src/core/jobs/registry.js";
 import { SessionStore } from "../src/core/sessions.js";
 import { LocalDiskStorage } from "../src/core/storage/local-disk.js";
@@ -20,7 +21,7 @@ beforeEach(async () => {
   const storage = new LocalDiskStorage(dir);
   deps = {
     config: { apiKey: "K", costConfirmThresholdUsd: 0.01, inrRate: null, retryMaxAttempts: 1, mediaDir: dir },
-    storage, registry: await JobRegistry.load(storage), sessions: await SessionStore.load(storage), ai: { interactions: { create } }, brands: {},
+    storage, runner: new LocalRunner(), cardHtml: () => "", registry: await JobRegistry.load(storage), sessions: await SessionStore.load(storage), ai: { interactions: { create } }, brands: {},
   } as unknown as Deps;
   client = new Client({ name: "t", version: "1" });
   const [a, b] = InMemoryTransport.createLinkedPair();
@@ -34,7 +35,7 @@ const call = async (name: string, args: Record<string, unknown>) => {
   return { error: r.isError ? r.content[0].text : undefined, json: () => JSON.parse(r.content[0].text) };
 };
 const open = async () => (await call("media_open_editor", { image_path: photo })).json().job_id as string;
-const done = (id: string) => vi.waitFor(() => { const j = deps.registry.get(id); expect(j?.state).toBe("complete"); return j!; });
+const done = (id: string) => vi.waitFor(async () => { const j = await deps.registry.get(id); expect(j?.state).toBe("complete"); return j!; });
 const sent = () => create.mock.calls[0][0] as Record<string, any>;
 
 describe("image editor", () => {
@@ -43,7 +44,7 @@ describe("image editor", () => {
     const [job] = ((await client.callTool({ name: "media_card_state", arguments: { job_ids: [id] } })).structuredContent as { jobs: CardJob[] }).jobs;
     expect(job).toMatchObject({ state: "complete", kind: "image", prompt: "photo.jpg", cost: "", editor: { prices: { "1K": "$0.034", "2K": "$0.050", "4K": "$0.11" } } });
     expect(job.variants).toBeUndefined();
-    expect(deps.registry.spendSummary().totalUsd).toBe(0);
+    expect((await deps.registry.spendSummary()).totalUsd).toBe(0);
     expect(create).not.toHaveBeenCalled();
   });
   it("refuses files that aren't images", async () => {

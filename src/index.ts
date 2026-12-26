@@ -2,15 +2,20 @@
 /**
  * media-mcp — Gemini media generation MCP server (stdio entry).
  */
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { loadBrandKits, loadConfig } from "./config.js";
 import { makeGeminiClient } from "./core/gemini/client.js";
+import { LocalRunner } from "./core/jobs/local-runner.js";
 import { JobRegistry } from "./core/jobs/registry.js";
 import { SessionStore } from "./core/sessions.js";
 import { LocalDiskStorage } from "./core/storage/local-disk.js";
 import { buildServer } from "./server.js";
 import { failOrphanedVideoJobs } from "./tools/video.js";
 import { resumeBatchJobs } from "./tools/batch.js";
+import { extractPoster, ffmpegAvailable } from "./tools/poster.js";
 import type { Deps } from "./types.js";
 
 /** Interactive image promises don't survive a restart; mark them failed honestly.
@@ -19,7 +24,7 @@ import type { Deps } from "./types.js";
  *  Video jobs are handled the same way by failOrphanedVideoJobs.
  *  Batch jobs are handled separately by resumeBatchJobs (the batch job name survives a restart). */
 async function reconcileJobsOnStartup(deps: Deps): Promise<void> {
-  for (const job of deps.registry.incomplete()) {
+  for (const job of await deps.registry.incomplete()) {
     if (job.kind === "image-bg") {
       await deps.registry.update(job.id, {
         state: "failed",
@@ -37,7 +42,7 @@ async function reconcileJobsOnStartup(deps: Deps): Promise<void> {
 async function main(): Promise<void> {
   let config;
   try {
-    config = loadConfig(process.env);
+    config = loadConfig(process.env, join(homedir(), "media"));
   } catch (err) {
     console.error(String(err instanceof Error ? err.message : err));
     process.exit(1);
@@ -47,11 +52,16 @@ async function main(): Promise<void> {
   const sessions = await SessionStore.load(storage);
   const ai = makeGeminiClient(config.apiKey);
   const brands = await loadBrandKits(storage);
-  const deps: Deps = { config, storage, registry, sessions, ai, brands };
+  const deps: Deps = {
+    config, storage, registry, sessions, ai, brands,
+    runner: new LocalRunner(),
+    cardHtml: () => readFile(new URL("./ui/card.html", import.meta.url), "utf8"),
+    poster: { available: ffmpegAvailable, extract: extractPoster },
+  };
 
   await reconcileJobsOnStartup(deps); // fails orphaned image-bg and music jobs (no resumable reference)
-  failOrphanedVideoJobs(deps);        // video jobs have no resumable reference
-  resumeBatchJobs(deps);              // re-attaches batch pollers via remoteRef (batch job name)
+  await failOrphanedVideoJobs(deps);      // video jobs have no resumable reference
+  await resumeBatchJobs(deps);            // re-attaches batch pollers via remoteRef (batch job name)
 
   const server = buildServer(deps);
   await server.connect(new StdioServerTransport());
