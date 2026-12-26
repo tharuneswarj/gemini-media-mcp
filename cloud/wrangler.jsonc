@@ -7,7 +7,10 @@
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "workers_dev": true,
   "observability": { "enabled": true },
-  "rules": [{ "type": "Text", "globs": ["**/*.html"], "fallthrough": true }],
+  "rules": [
+    { "type": "Text", "globs": ["**/*.html"], "fallthrough": true },
+    { "type": "Data", "globs": ["**/*.woff2"], "fallthrough": true }
+  ],
   "vars": {
     "DAILY_CAP_USD": "5",
     "COST_CONFIRM_THRESHOLD_USD": "1",
@@ -18,5 +21,7 @@
   "kv_namespaces": [{ "binding": "OAUTH_KV" }],
   "d1_databases": [{ "binding": "DB", "database_name": "media-mcp", "migrations_dir": "migrations" }],
   "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "media-mcp" }],
+  // Makes the library's thumbnails. 5,000 new ones a month are included.
+  "images": { "binding": "IMAGES" },
   "workflows": [{ "binding": "JOBS", "name": "media-mcp-jobs", "class_name": "MediaJobs" }]
 }
